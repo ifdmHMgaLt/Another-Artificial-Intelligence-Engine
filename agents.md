@@ -1,130 +1,135 @@
 # Agents.md — AAIE
 
-## Стек
+[Русская версия — `agents.ru.md`](agents.ru.md)
 
-- Основной язык движка: Rust (+ HIP-ядра). Ядро, обучение, инференс,
-  квантизация и математика модели — только Rust/HIP.
-- Python разрешён только для вспомогательных скриптов в `scripts/`:
-  скачивание и подготовка данных, конвертация форматов корпусов.
-  Python НЕ часть движка: на нём нельзя писать обучение, инференс,
-  ядра и математику модели.
-- GPU: только HIP/ROCm. CUDA и любой NVIDIA-стэк запрещены.
-  Поддерживаемые карты:
-  - игровые RDNA3 — `gfx1100` / `gfx1101` / `gfx1102` (RX 7900 / 7800 / 7600);
-  - игровые RDNA4 — `gfx1200` / `gfx1201` (RX 9060 / 9070);
-  - серверные CDNA — `gfx942` (MI300/MI325), `gfx950` (MI350/MI355),
+## Stack
+
+- Core engine language: Rust (+ HIP kernels). Core, training, inference,
+  quantization, and model math are Rust/HIP only.
+- Python is allowed only for auxiliary scripts in `scripts/`:
+  data download and preparation, corpus format conversion.
+  Python is NOT part of the engine: do not write training, inference,
+  kernels, or model math in Python.
+- GPU: HIP/ROCm only. CUDA and any NVIDIA stack are forbidden.
+  Supported cards:
+  - gaming RDNA3 — `gfx1100` / `gfx1101` / `gfx1102` (RX 7900 / 7800 / 7600);
+  - gaming RDNA4 — `gfx1200` / `gfx1201` (RX 9060 / 9070);
+  - server CDNA — `gfx942` (MI300/MI325), `gfx950` (MI350/MI355),
     `gfx90a` (MI250/MI210), `gfx908` (MI100).
-  Таблица целей — в `build.rs` (`DEFAULT_ARCHES`). Новая арх добавляется там одной
-  строкой; в коде арх не хардкодим.
-- CPU: Ryzen 5 5500 на машине разработки. CPU нужен как резерв и для тестов.
-  Главный ориентир — GPU.
-- Запрещено: CUDA, PyTorch, TensorFlow и готовые «чёрные ящики»
-  для ядра движка (математика, обучение, инференс — только свой код).
-- Ядра, слои, квантизацию, обучение и инференс пишем руками.
-- Готовые крейты допустимы только для простых задач, например CLI, логи и `rayon`.
-- Не добавляй новую внешнюю зависимость для главной математики без причины.
+  The target table lives in `build.rs` (`DEFAULT_ARCHES`). A new arch is one
+  line there; never hard-code arch in code.
+- CPU: Ryzen 5 5500 on the dev machine. CPU is a fallback and for tests.
+  The main target is GPU.
+- Forbidden: CUDA, PyTorch, TensorFlow, and ready-made "black boxes"
+  for the engine core (math, training, inference — hand-written code only).
+- Write kernels, layers, quantization, training, and inference by hand.
+- Ready-made crates are allowed only for simple tasks, e.g. CLI, logs, `rayon`.
+- Do not add a new external dependency for the main math without a reason.
 
-## GPU-архитектуры: правила переносимости
+## GPU architectures: portability rules
 
-- Цель по умолчанию — мультитаргетная сборка: `build.rs` компилирует ядра под все
-  арх из `DEFAULT_ARCHES`, рантайм выбирает кодобъект по `gcnArchName` устройства.
-  Одна карта — через `AAIE_GPU_ARCH=gfx1102` (или список через запятую).
-- Скалярные ядра обязаны работать на любой арх: RDNA и CDNA, wave32 и wave64.
-  Ширина волны приходит из свойств устройства (`warpSize`), а не из константы 32.
-- WMMA (RDNA wave32, `__builtin_amdgcn_wmma..._w32`) — только RDNA3: на CDNA
-  интринсика нет, на RDNA4 с HIP SDK 7.2 она пока не селектится (проверено
-  2026-12-10). Гейты в трёх местах обязаны совпадать: `build.rs`
-  (`RDNA3_ONLY_KERNELS`), макрос `AAIE_HAS_RDNA_WMMA` в ядрах, `arch_is_rdna`
-  в `src/backend/hip.rs`. На остальных арх WMMA-хэндлы null — работает обычный
-  скалярный путь, и это честно (см. `context/TESTS.md`).
-- Неверная/неизвестная арх устройства — не падение, а CPU-fallback. Тихо неверный
-  запуск хуже, чем честный fallback.
-- Каждую новую арх проверяем сборкой хотя бы одного ядра; «работает на железе»
-  пишем только после теста на этом железе.
+- Default goal is a multi-target build: `build.rs` compiles kernels for all
+  arches in `DEFAULT_ARCHES`; runtime picks the code object by the device
+  `gcnArchName`.
+  One card: `AAIE_GPU_ARCH=gfx1102` (or a comma list).
+- Scalar kernels must work on any arch: RDNA and CDNA, wave32 and wave64.
+  Wave width comes from device properties (`warpSize`), not a constant 32.
+- WMMA (RDNA wave32, `__builtin_amdgcn_wmma..._w32`) is RDNA3-only: no such
+  intrinsic on CDNA, and on RDNA4 with HIP SDK 7.2 it does not select yet
+  (checked 2026-12-10). The gates in three places must match: `build.rs`
+  (`RDNA3_ONLY_KERNELS`), the `AAIE_HAS_RDNA_WMMA` macro in the kernels,
+  `arch_is_rdna` in `src/backend/hip.rs`. On other arches WMMA handles are
+  null — the plain scalar path runs, and that is honest (see
+  `context/TESTS.md`).
+- Wrong/unknown device arch means CPU fallback, not a crash. A silently
+  wrong run is worse than an honest fallback.
+- Check every new arch by building at least one kernel; write
+  "works on hardware" only after a test on that hardware.
 
-## Текущая архитектура
+## Current architecture
 
-- Это не классический Transformer. Attention по умолчанию не нужен.
-- Модель использует причинную дилатационную свёртку вместо attention.
-- Веса линейных слоёв — троичные: −1, 0, +1. Это BitNet b1.58.
-- Активации в быстром пути квантуются до int8. Накопление — точное, в int32.
+- This is not a classic Transformer. Attention is not needed by default.
+- The model uses causal dilated convolution instead of attention.
+- Linear weights are ternary: −1, 0, +1. This is BitNet b1.58.
+- Activations in the fast path are quantized to int8. Accumulation is exact, in int32.
 
-## Код: масштабируемость и комментарии
+## Code: scalability and comments
 
-Цель — код, который можно читать и расширять без автора рядом. Баланс:
-комментарий там, где без него не понять «почему так, а не иначе».
+Goal: code you can read and extend without the author next to you. Balance:
+a comment where you cannot understand "why this way and not another" otherwise.
 
-- Комментируй **почему**: инвариант, компромисс, измеренный факт, ловушку.
-  Пример хорошего комментария: «−ffp-contract=off: FMA ломает побитовое равенство с CPU».
-- Не комментируй **что**: строка `x += 1 // увеличиваем x` — мусор, удаляй.
-- Не пересказывай кодblock-комментариями. Один осмысленный блок на функцию/ядро лучше,
-  чем коммент на каждую строку.
-- Имена говорят сами: если имя требует комментария «переменная — это…», переименуй.
-- Почему-комментарий обязан оставаться правдой при рефакторинге. Если поменял
-  поведение — поправь комментарий в том же коммите/правке.
-- Длинные объяснения архитектурных решений держи там, где решение живёт
-  (заголовок модуля, `build.rs`), а не размазывай по вызывающим местам.
-- Мёртвый код и закомментированные блоки — удалять. История — в git и `context/`.
-- Новые подсистемы — по образцу существующих: модуль в `src/`, ядро в `kernels/`,
-  диспетчеризация через `src/backend/dispatch.rs`, тест-файл в `test/`.
-- Один источник правды на правило: пороги, арки, дефолты конфига не дублируются
-  по файлам. Дублирование = расхождение при следующей правке.
+- Comment **why**: an invariant, a trade-off, a measured fact, a trap.
+  Example of a good comment: "−ffp-contract=off: FMA breaks bit-exact CPU equality".
+- Do not comment **what**: `x += 1 // increment x` is junk, delete it.
+- Do not retell code with block comments. One meaningful block per
+  function/kernel is better than a comment on every line.
+- Names speak: if a name needs a "this variable is..." comment, rename it.
+- A why-comment must stay true after refactoring. If you change behavior,
+  fix the comment in the same commit/edit.
+- Keep long architecture explanations where the decision lives
+  (module header, `build.rs`), not spread over call sites.
+- Delete dead code and commented-out blocks. History lives in git and `context/`.
+- New subsystems follow the existing pattern: module in `src/`, kernel in
+  `kernels/`, dispatch via `src/backend/dispatch.rs`, test file in `test/`.
+- One source of truth per rule: thresholds, arches, config defaults are not
+  duplicated across files. Duplication means drift at the next edit.
 
-## Интерпретируемость
+## Interpretability
 
-- Модель должна быть понятной, насколько это возможно.
-- Должно быть видно, что делает каждый слой и каждый важный нейрон (канал).
-- Должно быть можно найти причину вывода: какие входные токены, слои и каналы сильнее повлияли на ответ.
-- Для троичных весов показывай распределение −1 / 0 / +1 по слоям.
-- Для активаций показывай статистику по слоям и каналам: минимум, максимум, среднее, норму.
-- Не прячь внутреннее состояние модели. Давай инструменты, чтобы проверить вывод вручную.
-- Если метод не работает или даёт шум — пиши это честно. Не выдавай догадку за факт.
-- Не обещай «полное понимание» модели. Пиши только то, что реально видно из замеров.
-- Интерпретируемость не должна сильно ломать скорость обучения. Не добавляй тяжёлое логирование в каждый шаг.
+- The model must be understandable as far as possible.
+- It must be visible what each layer and each important neuron (channel) does.
+- It must be possible to find the reason for an output: which input tokens,
+  layers, and channels influenced the answer most.
+- For ternary weights show the −1 / 0 / +1 distribution per layer.
+- For activations show per-layer and per-channel statistics: min, max, mean, norm.
+- Do not hide the model's internal state. Give tools to check output by hand.
+- If a method does not work or gives noise — say so honestly. Do not pass a guess off as fact.
+- Do not promise "full understanding" of the model. Write only what measurements show.
+- Interpretability must not badly hurt training speed. No heavy logging every step.
 
-## Главный приоритет
+## Top priority
 
-- Приоритет 1: эффективность обучения.
-- Приоритет 2: скорость обучения на GPU.
-- Приоритет 3: оптимизация ядер и памяти на GPU.
-- Приоритет 4: качество модели по val loss на длинном прогоне.
-- CPU-скорость не является целью. Не жертвуй GPU-скоростью ради CPU.
-- Простое и быстрое решение лучше, чем сложное и медленное.
-- Не делай лишнюю работу. Не добавляй функции, которые не просили.
-- Не делай большой рефакторинг без причины.
+- Priority 1: training efficiency.
+- Priority 2: training speed on GPU.
+- Priority 3: GPU kernel and memory optimization.
+- Priority 4: model quality by val loss on a long run.
+- CPU speed is not a goal. Do not sacrifice GPU speed for CPU.
+- A simple fast solution beats a complex slow one.
+- Do no extra work. Do not add features nobody asked for.
+- No large refactoring without a reason.
 
-## Замеры
+## Measurements
 
-- Не заявляй ускорение без замера.
-- Замеряй до и после на одном конфиге.
-- Короткий прогон на 200 шагов годится для скорости. Он не годится для верного вывода о качестве.
-- Качество проверяй на длинном прогоне. Разброс val на коротких прогонах — около ±0.1.
-- Если не проверил — так и пиши: «не проверено».
+- Never claim a speedup without a measurement.
+- Measure before and after on the same config.
+- A short 200-step run is fine for speed. It is not enough for a quality verdict.
+- Check quality on a long run. Val scatter on short runs is about ±0.1.
+- If you did not check — write so: "not verified".
 
-## Тесты
+## Tests
 
-- Тесты лежат в папке `test/`.
-- На каждую подсистему — отдельный файл.
-- GPU-тесты требуют фичу `hip`.
-- Не ослабляй побитовые тесты и не прячь ошибки.
-- Тесты, которые меняют переменные окружения, гоняй с `--test-threads=1`.
+- Tests live in `test/`.
+- One file per subsystem.
+- GPU tests require the `hip` feature.
+- Do not weaken bit-exact tests and do not hide errors.
+- Tests that change environment variables run with `--test-threads=1`.
 
-Сборка HIP (все поддерживаемые арх):
+HIP build (all supported arches):
 
 ```bash
 # Windows (HIP SDK):
 HIP_PATH='D:\tpas\AMD\ROCm' CARGO_TARGET_DIR=target-multi cargo build --release --features hip --bin aaie
-# Linux (Debian/Ubuntu/Arch, ROCm в /opt/rocm):
+# Linux (Debian/Ubuntu/Arch, ROCm in /opt/rocm):
 HIP_PATH=/opt/rocm CARGO_TARGET_DIR=target-multi cargo build --release --features hip --bin aaie
 ```
 
-Сборка HIP под одну карту (быстрее; для локальной разработки):
+HIP build for one card (faster; local development):
 
 ```bash
 HIP_PATH='D:\tpas\AMD\ROCm' AAIE_GPU_ARCH=gfx1102 CARGO_TARGET_DIR=target-cpu cargo build --release --features hip --bin aaie
 ```
 
-HIP-тесты:
+HIP tests:
 
 ```bash
 HIP_PATH='D:\tpas\AMD\ROCm' CARGO_TARGET_DIR=target-test cargo test --release --features hip
@@ -132,40 +137,43 @@ HIP_PATH='D:\tpas\AMD\ROCm' CARGO_TARGET_DIR=target-test cargo test --release --
 
 ## Linux (Debian / Ubuntu / Arch)
 
-- Код переносим: `build.rs` находит hipcc через `HIP_PATH` → `ROCM_PATH` → PATH,
-  либу ищет в `$HIP_PATH/lib`, ошибка — в `/opt/rocm/lib`; workaround-флаги для
-  MSVC в `build.rs` применяются только под Windows. `token_store` читает файл
-  через `read_at` (unix) / `seek_read` (windows) — обе ветки есть.
-- Установка зависимостей: `scripts/setup_linux.sh` печатает нужные команды
-  (Debian/Ubuntu через apt, Arch через pacman); `--install` выполняет, `--hip`
-  добавляет строки про ROCm. Драйвер/ROCm скрипт сам не ставит — это root+reboot.
-- Чат: `chat.sh` (аналог `chat.bat`).
-- Проверено: `cargo check --target x86_64-unknown-linux-gnu` (CPU) — собирается.
-  HIP-сборка и `hip_kernels` на Linux НЕ ПРОВЕРЕНЫ (нет Linux-машины/CI) —
-  «работает на Linux с GPU» не заявляем, пока не прогнан `hip_kernels` там.
+- Code is portable: `build.rs` finds hipcc via `HIP_PATH` → `ROCM_PATH` → PATH,
+  finds the lib in `$HIP_PATH/lib`, falls back to `/opt/rocm/lib`; MSVC
+  workaround flags in `build.rs` apply only on Windows. `token_store` reads
+  via `read_at` (unix) / `seek_read` (windows) — both branches exist.
+- Dependency install: `scripts/setup_linux.sh` prints the needed commands
+  (Debian/Ubuntu via apt, Arch via pacman); `--install` runs them,
+  `--hip` adds ROCm lines. The script does not install driver/ROCm itself —
+  that is root + reboot.
+- Chat: `chat.sh` (twin of `chat.bat`).
+- Verified: `cargo check --target x86_64-unknown-linux-gnu` (CPU) builds.
+  HIP build and `hip_kernels` on Linux are NOT verified (no Linux GPU
+  machine/CI) — do not claim "works on Linux with GPU" until `hip_kernels`
+  runs there.
 
-## Папка `context/`
+## The `context/` folder
 
-`context/` — память проекта между сессиями. Веди её обязательно.
+`context/` is the project memory between sessions. Maintain it without fail.
 
-- Сначала читай `context/STATE.md`. Потом смотри `context/TODO.md`.
-- После значимого шага обновляй `context/STATE.md`, `context/CHANGELOG.md`, `context/TESTS.md` и `context/TODO.md`.
-- Обновляй `context/` до конца сессии, а не «потом».
-- Пиши правду: что сделано, что сломано, что не проверено.
-- Если код и `context/` расходятся — исправь `context/`.
+- First read `context/STATE.md`. Then look at `context/TODO.md`.
+- After a significant step update `context/STATE.md`, `context/CHANGELOG.md`,
+  `context/TESTS.md`, and `context/TODO.md`.
+- Update `context/` by the end of the session, not "later".
+- Write the truth: what is done, what is broken, what is not verified.
+- If code and `context/` disagree — fix `context/`.
 
-## Публикация на GitHub
+## Publishing to GitHub
 
-- Репозиторий публичный: ничего локального в коммитах (см. `.gitignore`).
-- `data/`, чекпоинты, `*.vocab`, папки сборки и `.freebuff/` — никогда не коммитить.
-- Пути вида `D:\tpas\AMD\ROCm` — только в примерах команд, не как дефолт в коде:
-  код и так находит hipcc через `HIP_PATH` или PATH.
-- Перед первым пушем: пройтись `git status` и убедиться, что в индексе нет
-  артефактов из `.gitignore`.
+- The repository is public: nothing local in commits (see `.gitignore`).
+- `data/`, checkpoints, `*.vocab`, build folders, and `.freebuff/` — never commit.
+- Paths like `D:\tpas\AMD\ROCm` only in command examples, never as a code
+  default: the code already finds hipcc via `HIP_PATH` or PATH.
+- Before the first push: walk `git status` and make sure the index holds no
+  artifacts from `.gitignore`.
 
-## Границы
+## Boundaries
 
-- Не коммить и не пушь без просьбы пользователя.
-- Не меняй базу данных, не отправляй письма и сообщения без просьбы пользователя.
-- Держи команды на `127.0.0.1`, если запускаешь сервер.
-- Временные файлы клади в системную временную папку, а не в проект.
+- Do not commit or push without the user's request.
+- Do not change databases, send email or messages without the user's request.
+- Keep servers on `127.0.0.1` if you run one.
+- Put temporary files in the system temp folder, not in the project.

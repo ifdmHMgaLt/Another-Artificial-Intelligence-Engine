@@ -1079,3 +1079,8 @@ gradient checkpointing; генератор (forward_step) на GPU; большо
 ## Сессия 80 (2026-12-13) — стек в agents.md
 
 - CHANGED: `agents.md` §Стек — Python только в `scripts/` как вспомогательный инструмент; CUDA/NVIDIA запрещены явно.
+
+
+## Сессия 81 (2026-12-13) — agents.md EN
+
+- CHANGED: `agents.md` — английский текст; `agents.ru.md` — русский дубль.
