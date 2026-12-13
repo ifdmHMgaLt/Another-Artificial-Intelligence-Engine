@@ -1,0 +1,68 @@
+# AAIE — what must never reach GitHub.
+# Rule of thumb: if it can be rebuilt or re-downloaded, it is ignored here.
+
+# --- Rust build output (any CARGO_TARGET_DIR name used in AGENTS.md / scripts) ---
+/target/
+/target-cpu/
+/target-test/
+/target-multi/
+/target-one/
+/target-45/
+/target-archprobe/
+# Generic fallback for other target dirs someone may invent locally:
+target*/
+
+# --- Training data, corpora, token stores (large, re-downloadable) ---
+/data/
+*.ckpt
+*.ckpt.step
+*.ckpt.best
+*.vocab
+*.bin
+*.safetensors
+*.gguf
+*.parquet
+*.parquet.*
+*.arrow
+*.feather
+*.bz2
+*.gz
+*.xz
+*.zst
+*.zip
+*.tar
+# TokenStore file backend cache (%TEMP% by default, but keep a local one out too)
+tokens/
+token-store/
+
+# --- Local experiment scratch ---
+*.tmp
+*.log
+*.bak
+*~
+
+# --- IDE / editor / OS ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- tooling state (local to this machine / this agent) ---
+.freebuff/
+
+# --- secrets / local config ---
+.env
+.env.*
+!.env.example
+
+# --- Python helpers (scripts/*.py are kept; caches are not) ---
+__pycache__/
+*.pyc
+
+# --- Coverage / profiling artefacts ---
+*.profraw
+*.profdata
+coverage/

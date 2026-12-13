@@ -1,0 +1,146 @@
+[package]
+name = "aaie"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "AAIE — Another Artificial Intelligence Engine: causal convolution + BitNet b1.58 engine written from scratch in Rust (CPU reference + hand-written HIP/ROCm kernels for RDNA3/RDNA4 and CDNA)"
+license = "LicenseRef-AAIE"
+build = "build.rs"
+
+[lib]
+name = "aaie"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aaie"
+path = "src/bin/aaie.rs"
+
+[features]
+# `cpu` is the reference backend: hand-written CPU kernels, always available.
+default = ["cpu"]
+cpu = []
+# `hip` compiles kernels/*.hip with hipcc and links amdhip64.
+# Requires a ROCm/HIP installation (hipcc on PATH or HIP_PATH set). Cannot build without it.
+hip = []
+
+[dependencies]
+# Allowed "trivial utility" crates per AGENTS.md §0. No math frameworks.
+half = "2.4"
+rayon = "1.10"
+bytemuck = { version = "1.19", features = ["derive"] }
+log = "0.4"
+env_logger = "0.11"
+clap = { version = "4.5", features = ["derive"] }
+# gzip only (corpus loading). Pure-Rust backend: no C compiler needed, builds offline from
+# the local cargo cache. Math stays hand-written; this is just file decompression.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+# One test target per subsystem (AGENTS.md §0/§4): never a single catch-all test file.
+[[test]]
+name = "tensor_ops"
+path = "test/tensor_ops.rs"
+
+[[test]]
+name = "ternary_linear"
+path = "test/ternary_linear.rs"
+
+[[test]]
+name = "quant_activations"
+path = "test/quant_activations.rs"
+
+[[test]]
+name = "mixer"
+path = "test/mixer.rs"
+
+[[test]]
+name = "pool_mixer"
+path = "test/pool_mixer.rs"
+
+[[test]]
+name = "features8"
+path = "test/features8.rs"
+
+[[test]]
+name = "window_attn"
+path = "test/window_attn.rs"
+
+[[test]]
+name = "tokenizer"
+path = "test/tokenizer.rs"
+
+[[test]]
+name = "data_loader"
+path = "test/data_loader.rs"
+
+[[test]]
+name = "inference"
+path = "test/inference.rs"
+
+[[test]]
+name = "speculative"
+path = "test/speculative.rs"
+
+[[test]]
+name = "convergence"
+path = "test/convergence.rs"
+
+[[test]]
+name = "interpretability"
+path = "test/interpretability.rs"
+
+# GPU kernels only exist in a `hip` build; the file is skipped without the feature.
+[[test]]
+name = "hip_kernels"
+path = "test/hip_kernels.rs"
+required-features = ["hip"]
+
+[[test]]
+name = "checkpoint_migration"
+path = "test/checkpoint_migration.rs"
+
+[[test]]
+name = "schedule"
+path = "test/schedule.rs"
+
+[[test]]
+name = "subln"
+path = "test/subln.rs"
+
+[[test]]
+name = "corpus"
+path = "test/corpus.rs"
+
+[[test]]
+name = "token_store"
+path = "test/token_store.rs"
+
+[[test]]
+name = "dataset_format"
+path = "test/dataset_format.rs"
+
+[[test]]
+name = "block_grad"
+path = "test/block_grad.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.test]
+opt-level = 2
+
+[profile.bench]
+opt-level = 3
+
+[[test]]
+name = "act_relu2"
+path = "test/act_relu2.rs"
+
+[[test]]
+name = "phase2"
+path = "test/phase2.rs"
+
+
+
+
