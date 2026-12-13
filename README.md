@@ -1,163 +1,163 @@
 # Another Artificial Intelligence Engine (AAIE)
 
-**Language model engine written from scratch in Rust — no PyTorch, no TensorFlow, no CUDA, no black-box math libraries.**
+**Языковой движок, написанный с нуля на Rust — без PyTorch, без TensorFlow, без CUDA, без готовых «чёрных ящиков» для математики.**
 
-AAIE trains and runs a small language model where the core math, kernels, quantization, training, and inference are all hand-written. The main GPU path targets AMD cards through HIP/ROCm: gaming RDNA3/RDNA4 and server CDNA. A CPU reference backend is always available.
+AAIE обучает и запускает малую языковую модель: ядро, квантизация, обучение и инференс написаны вручную. Основной GPU-путь — AMD-карты через HIP/ROCm: игровые RDNA3/RDNA4 и серверные CDNA. CPU-бэкенд — эталон и запасной вариант.
 
-> **License note:** this project uses the custom **AAIE License** (see `LICENSE`). You may download, modify, and use the code — including in closed projects and forks, open or closed — but you may not sell the code itself, or a modified version of it, for money.
+> **Про лицензию:** у проекта своя лицензия **AAIE License** (см. файл `LICENSE`). Код можно скачивать, изменять и использовать — в том числе в закрытых проектах и форках, открытых или закрытых. Но сам код и его изменённую версию **нельзя продавать за деньги**.
 
-[Русская версия — `README.ru.md`](README.ru.md)
+[English version — `README.en.md`](README.en.md)
 
 ---
 
-## What AAIE is
+## Что такое AAIE
 
-AAIE is **not** a classic Transformer. By default it uses **no Attention**.
+AAIE — **не** классический Transformer. По умолчанию в ней **нет Attention**.
 
-The model is a dense stack of residual blocks. Each block has:
+Модель — плотный стек остаточных блоков. Каждый блок:
 
-1. **Causal dilated convolution mixer** instead of attention — 13 taps with fixed per-channel weights.
-2. **Ternary MLP** (BitNet b1.58): linear weights are only −1, 0, +1. Activations in the fast path are int8, with exact int32 accumulation.
+1. **Причинная дилатационная свёртка** вместо внимания — 13 тапов с фиксированными весами по каналам.
+2. **Троичный MLP** (BitNet b1.58): веса линейных слоёв — только −1, 0, +1. Активации в быстром пути — int8, накопление точное в int32.
 
-Current reference model (the one trained on the Russian chat corpus):
+Текущая эталонная модель (та, что обучена на русском чат-корпусе):
 
-| Part | Value |
+| Часть | Значение |
 |---|---|
-| Total parameters | ~25M (`25285120`) |
-| Layers | 8 |
-| Model width (`d_model`) | 512 |
-| MLP width (`d_ff`) | 2048 |
-| Vocabulary | 8192 (byte-level BPE) |
-| Sequence length | 2048 |
-| Body / embedding / head | ~67% / ~17% / ~17% |
-| Taps | `[0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1536]` |
+| Всего параметров | ~25M (`25285120`) |
+| Слоёв | 8 |
+| Ширина модели (`d_model`) | 512 |
+| Ширина MLP (`d_ff`) | 2048 |
+| Словарь | 8192 (побайтовый BPE) |
+| Длина последовательности | 2048 |
+| Тело / эмбеддинг / голова | ~67% / ~17% / ~17% |
+| Тапы | `[0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1536]` |
 
-Weights are stored as f32 *latents* during training and re-quantized after every optimizer step (BitNet scheme: quantize in forward, update latents with the straight-through gradient, repeat).
+При обучении веса хранятся как f32-*латенты* и переквантизуются после каждого шага оптимизатора (схема BitNet: квантизация в forward, обновление латентов по STE-градиенту, повтор).
 
-## Tech stack
+## Технологии
 
-- **Language:** Rust (edition 2021). Hand-written kernels and training loop.
-- **GPU:** HIP/ROCm only. Kernels are compiled by `hipcc` from `kernels/*.hip`.
-- **CPU:** reference backend with hand-written kernels (exact i32 int8 dot products).
-- **External crates:** only trivial utilities — `clap` (CLI), `rayon`, `log`/`env_logger`, `flate2` (gzip corpus loading), `half`, `bytemuck`. No math frameworks.
-- **No:** CUDA, PyTorch, TensorFlow, ready-made “black box” kernels.
+- **Язык:** Rust (edition 2021). Ядра, обучение и инференс — вручную.
+- **GPU:** только HIP/ROCm. Ядра компилируются `hipcc` из `kernels/*.hip`.
+- **CPU:** эталонный бэкенд с ручными ядрами (точные int8 dot-продукты в i32).
+- **Внешние крейты:** только простые утилиты — `clap` (CLI), `rayon`, `log`/`env_logger`, `flate2` (загрузка gzip-корпусов), `half`, `bytemuck`. Никаких математических фреймворков.
+- **Нет:** CUDA, PyTorch, TensorFlow, готовых ядер-«чёрных ящиков».
 
-## Supported GPUs
+## Поддерживаемые видеокарты
 
-Multi-target build by default. `build.rs` compiles kernels for every architecture in `DEFAULT_ARCHES`; at runtime the correct code object is selected by the device `gcnArchName`.
+Сборка по умолчанию мультитаргетная. `build.rs` компилирует ядра под каждую архитектуру из `DEFAULT_ARCHES`; рантайм выбирает кодобъект по `gcnArchName` устройства.
 
-| Family | Architectures | Cards |
+| Семейство | Архитектуры | Карты |
 |---|---|---|
-| RDNA3 (gaming) | `gfx1100`, `gfx1101`, `gfx1102` | RX 7900 XTX/XT, 7800 XT, 7600 (dev card) |
-| RDNA4 (gaming) | `gfx1200`, `gfx1201` | RX 9060 XT, 9070 / 9070 XT |
-| CDNA3 (server) | `gfx942` | Instinct MI300X / MI325X |
-| CDNA4 (server) | `gfx950` | Instinct MI350X / MI355X |
-| CDNA2 (server, legacy) | `gfx90a` | Instinct MI250X / MI210 |
-| CDNA1 (server, legacy) | `gfx908` | Instinct MI100 |
+| RDNA3 (игровые) | `gfx1100`, `gfx1101`, `gfx1102` | RX 7900 XTX/XT, 7800 XT, 7600 (карта разработки) |
+| RDNA4 (игровые) | `gfx1200`, `gfx1201` | RX 9060 XT, 9070 / 9070 XT |
+| CDNA3 (серверные) | `gfx942` | Instinct MI300X / MI325X |
+| CDNA4 (серверные) | `gfx950` | Instinct MI350X / MI355X |
+| CDNA2 (серверные, наследие) | `gfx90a` | Instinct MI250X / MI210 |
+| CDNA1 (серверные, наследие) | `gfx908` | Instinct MI100 |
 
-Build for one card (faster):
+Сборка под одну карту (быстрее):
 
 ```bash
 # Windows (HIP SDK)
 HIP_PATH='D:\tpas\AMD\ROCm' AAIE_GPU_ARCH=gfx1102 CARGO_TARGET_DIR=target-cpu cargo build --release --features hip --bin aaie
-# Linux (ROCm in /opt/rocm)
+# Linux (ROCm в /opt/rocm)
 HIP_PATH=/opt/rocm AAIE_GPU_ARCH=gfx1102 CARGO_TARGET_DIR=target-cpu cargo build --release --features hip --bin aaie
 ```
 
-Rules baked into the code:
+Правила, зашитые в код:
 
-- Scalar kernels must work on any architecture: RDNA and CDNA, wave32 and wave64. Wave width comes from device properties (`warpSize`), never hard-coded.
-- WMMA (RDNA wave32 matrix intrinsics) is RDNA3-only. On other architectures the WMMA handles are `null` and the plain scalar path runs — honestly, not silently wrong.
-- Unknown/wrong architecture → CPU fallback, never a crash or a silently wrong result.
-- Verified on real hardware: RX 7600 (`gfx1102`). Other architectures: compilation checked, hardware run **not verified**.
+- Скалярные ядра обязаны работать на любой архитектуре: RDNA и CDNA, wave32 и wave64. Ширина волны берётся из свойств устройства (`warpSize`), не хардкодится.
+- WMMA (матричные интринсики RDNA wave32) — только RDNA3. На остальных архитектурах WMMA-хэндлы `null`, работает обычный скалярный путь — честно, а не тихо неверно.
+- Неизвестная или неподходящая архитектура → CPU-fallback, никогда не падение и не тихий неправильный результат.
+- Проверено на железе: RX 7600 (`gfx1102`). Другие архитектуры: проверена только компиляция, запуск на железе **не проверен**.
 
-## What is implemented
+## Что реализовано
 
-### Model & math (hand-written)
-- Causal dilated conv mixer (13 taps), Hadamard channel mix, per-channel gain.
-- Optional pooled far-memory mixer levels (default off; GPU falls back to CPU when on).
-- Optional input-dependent tap gate (default off; CPU fallback on GPU path).
-- Ternary MLP with SiLU (default) or ReLU² activation, optional SubLN, Peri-LN.
-- Optional MoE MLP (shared expert + routed experts, loss-free load balancing) — off by default.
-- Optional recurrent depth (same weights, multiple passes), MTP heads (training-only), Muon/hybrid optimizer options, Z-loss and HyperBall knobs — all behind flags, off by default.
-- Window-memory mixer exists in code but is **not** used by default and not on the roadmap; Attention/Transformers/Mamba+SSM are explicitly rejected by the project.
+### Модель и математика (вручную)
+- Причинная дилатационная свёртка (13 тапов), канальное смешивание Адамара, попарное усиление по каналам.
+- Опциональные уровни pooled far-memory у миксера (по умолчанию выкл.; на GPU — CPU-fallback).
+- Опциональный входозависимый гейт тапов (по умолчанию выкл.; на GPU-пути — CPU-fallback).
+- Троичный MLP с SiLU (по умолчанию) или ReLU², опциональные SubLN и Peri-LN.
+- Опциональный MoE MLP (общий эксперт + маршрутизируемые эксперты, балансировка без auxiliary-loss) — по умолчанию выключен.
+- Опционально за флагами: recurrent depth (те же веса, несколько проходов), MTP-головы (только обучение), оптимизатор Muon/гибрид, Z-loss, HyperBall. Все по умолчанию выключены.
+- Оконная память (window memory) есть в коде, но по умолчанию не используется и не в планах; Attention/Transformers/Mamba+SSM проектом явно отвергнуты.
 
-### Training
-- Resident GPU training path: embed gather → block forward → head → block backward → embed scatter, then scale/clip/AdamW+pack on one stream (non-fused per-sequence path is the production default; fused batch is slower on the dev card, so `AAIE_NO_FUSED_BATCH=1` is recommended).
-- Split-K dw GEMM by default (measured +37% speed on the dev card). f32 dw gradients are kept because int8 dw would change gradient math.
-- AdamW with cosine/WSD schedule, warmup, weight-decay-off tail; checkpoint stores schedule position (SCH1) so `--resume` continues the schedule without restarting warmup.
-- Optional EMA shadow (throttled to every 16 steps).
-- Prefetching data loader with non-overlapping aligned windows, document-aware serving, held-out validation stream.
-- Byte-level BPE tokenizer trained on the corpus (txt / gzip / JSONL / Parquet, single file or directory of shards — no conversion step).
+### Обучение
+- Resident GPU-путь: gather эмбеддингов → forward блоков → голова → backward блоков → scatter эмбеддингов, затем scale/clip/AdamW+pack на одном потоке (построчный nonfused путь — рабочий дефолт; fused-батч на карте разработки медленнее, поэтому рекомендуется `AAIE_NO_FUSED_BATCH=1`).
+- Split-K dw GEMM по умолчанию (замер на карте разработки: +37% скорости). Градиенты dw остаются f32: int8 dw меняет математику градиентов.
+- AdamW с расписанием cosine/WSD, warmup, отключением weight-decay в хвосте; чекпоинт хранит позицию расписания (SCH1), поэтому `--resume` продолжает расписание без повторного warmup.
+- Опциональная EMA-тень (обновление раз в 16 шагов).
+- Загрузчик с префетчем: непересекающиеся выровненные окна, подача с учётом границ документов, отдельный held-out val-поток.
+- Побайтовый BPE-токенизатор, обучаемый на корпусе (txt / gzip / JSONL / Parquet, один файл или папка шардов — без промежуточной конвертации).
 
-### Dataset format `.aaie-ds` v1
-Custom packed format: 44-byte header (`AAIEDS01`) + token stream (u32 LE) + document index at the end (start/end/quality per document) + 40-byte footer with CRC32 over tokens+index. No compression (decompression would burn loader CPU). `pack-dataset` and `verify-dataset` commands included.
+### Формат датасета `.aaie-ds` v1
+Свой упакованный формат: заголовок 44 B (`AAIEDS01`) + поток токенов (u32 LE) + индекс документов в конце (start/end/quality на документ) + подвал 40 B с CRC32 по токенам и индексу. Без сжатия (распаковка сожгла бы CPU загрузчика). Команды `pack-dataset` и `verify-dataset`.
 
-### Inference
-- `generate` (greedy or temperature sampling) and interactive `chat` console loop with `/reset`, `/temp`, `/new`, `/stat`, `/help`, `/exit`.
-- Fused single-token decode on GPU when supported; honest CPU fallback otherwise.
-- Launchers: `chat.bat` (Windows) and `chat.sh` (Linux), defaults point at the best current checkpoint, overridable via `AAIE_CKPT` / `AAIE_VOCAB`.
+### Инференс
+- `generate` (greedy или сэмплирование по температуре) и интерактивный чат `chat` с командами `/reset`, `/temp`, `/new`, `/stat`, `/help`, `/exit`.
+- Fused-декод по одному токену на GPU, где поддерживается; иначе честный CPU-fallback.
+- Лаунчеры `chat.bat` (Windows) и `chat.sh` (Linux): по умолчанию берут лучший текущий чекпоинт, переопределение через `AAIE_CKPT` / `AAIE_VOCAB`.
 
-### CLI commands
+### Команды CLI
 ```
-info             build, backend and model information
-demo             train the toy model end to end
-generate         generate text from a checkpoint
-chat             interactive console chat
-bpe              train a byte-level BPE vocabulary
-train-text       tokenize a corpus and train (txt/gzip/JSONL/Parquet as-is)
-pack-dataset     corpus -> .aaie-ds (tokens + doc index + CRC)
-verify-dataset   check structure, doc index and CRC of a .aaie-ds file
-bench-gemm       time the W1.58A8 GEMM on the device, by phase
-inspect          dump tensors stored in a checkpoint
-budget           estimate VRAM and FLOPs for a model shape before training
+info             информация о сборке, бэкенде и модели
+demo             обучение игрушечной модели от начала до конца
+generate         генерация текста из чекпоинта
+chat             интерактивный чат в консоли
+bpe              обучение побайтового BPE-словаря
+train-text       токенизация корпуса и обучение (txt/gzip/JSONL/Parquet как есть)
+pack-dataset     корпус -> .aaie-ds (токены + индекс документов + CRC)
+verify-dataset   проверка структуры, индекса документов и CRC файла .aaie-ds
+bench-gemm       замер W1.58A8 GEMM на устройстве, по фазам
+inspect          дамп тензоров из чекпоинта
+budget           оценка VRAM и FLOPs для формы модели до обучения
 ```
 
-### Project layout
+### Структура проекта
 ```
 src/
-  backend/       CPU reference + HIP dispatch (hip/ split per subsystem)
-  model/         config, blocks (mixer+MLP), MiniModel
-  train/         resident GPU step, schedulers, optimizers, training loops
-  bin/aaie/      CLI subcommands
-  corpus/        txt/gzip/JSONL/Parquet corpus walking
-  mixer.rs       causal dilated conv mixer, pooled far-memory
-  ternary.rs     BitNet b1.58 quantization
-  dataset_format.rs  .aaie-ds v1 read/write/verify
-  tokenizer.rs   byte-level BPE
-  data.rs        prefetching loader, document-aware batches
-  checkpoint.rs  AAIECKP1 checkpoints (CFG/OPT/EMA/SCH sections)
-kernels/         hand-written HIP kernels (block, head, opt, muon, rmsnorm, step, ternary/wmma GEMM)
-test/            one test file per subsystem (see below)
-context/         project memory between sessions (STATE/CHANGELOG/TESTS/TODO)
-scripts/         corpus download/build helpers, Linux setup
+  backend/       CPU-эталон + HIP-диспетчеризация (hip/ разбит по подсистемам)
+  model/         конфиг, блоки (миксер+MLP), MiniModel
+  train/         resident GPU-шаг, расписания, оптимизаторы, циклы обучения
+  bin/aaie/      подкоманды CLI
+  corpus/        обход корпусов txt/gzip/JSONL/Parquet
+  mixer.rs       причинная дилатационная свёртка, pooled far-memory
+  ternary.rs     квантизация BitNet b1.58
+  dataset_format.rs  чтение/запись/проверка .aaie-ds v1
+  tokenizer.rs   побайтовый BPE
+  data.rs        загрузчик с префетчем, батчи с учётом документов
+  checkpoint.rs  чекпоинты AAIECKP1 (секции CFG/OPT/EMA/SCH)
+kernels/         ручные HIP-ядра (block, head, opt, muon, rmsnorm, step, ternary/wmma GEMM)
+test/            один файл тестов на подсистему (см. ниже)
+context/         память проекта между сессиями (STATE/CHANGELOG/TESTS/TODO)
+scripts/         помощники скачивания/сборки корпусов, настройка Linux
 ```
 
-File-size rule: no source file may exceed 1500 lines of code (GitHub-friendly split).
+Правило по файлам: ни один исходный файл не превышает 1500 строк кода (разбивка под GitHub).
 
-### Tests
-One file per subsystem in `test/`: `tensor_ops`, `ternary_linear`, `quant_activations`, `mixer`, `pool_mixer`, `features8`, `window_attn`, `tokenizer`, `data_loader`, `inference`, `speculative`, `convergence`, `interpretability`, `checkpoint_migration`, `schedule`, `subln`, `corpus`, `token_store`, `dataset_format`, `block_grad`, `act_relu2`, `phase2`, and GPU-only `hip_kernels`.
+### Тесты
+Один файл на подсистему в `test/`: `tensor_ops`, `ternary_linear`, `quant_activations`, `mixer`, `pool_mixer`, `features8`, `window_attn`, `tokenizer`, `data_loader`, `inference`, `speculative`, `convergence`, `interpretability`, `checkpoint_migration`, `schedule`, `subln`, `corpus`, `token_store`, `dataset_format`, `block_grad`, `act_relu2`, `phase2` и GPU-тесты `hip_kernels`.
 
 ```bash
 HIP_PATH='D:\tpas\AMD\ROCm' CARGO_TARGET_DIR=target-test cargo test --release --features hip -- --test-threads=1
 ```
 
-Known gaps (honest list): 3 red `hip_kernels` opt tests pre-date the current training path; a build without the `hip` feature currently fails; Linux HIP build and `hip_kernels` on Linux are **not verified** (no Linux GPU machine); RDNA4/CDNA hardware runs are **not verified**.
+Известные пробелы (честно): 3 красных opt-теста в `hip_kernels` старше текущего пути обучения; сборка без фичи `hip` сейчас падает; Linux HIP-сборка и `hip_kernels` на Linux **не проверены** (нет Linux-машины с GPU); запуск на RDNA4/CDNA-железе **не проверен**.
 
-## Quick start
+## Быстрый старт
 
 ```bash
-# 1. Build (GPU)
+# 1. Сборка (GPU)
 HIP_PATH='D:\tpas\AMD\ROCm' AAIE_GPU_ARCH=gfx1102 CARGO_TARGET_DIR=target-cpu cargo build --release --features hip --bin aaie
 
-# 2. Train a BPE vocabulary
+# 2. Обучение BPE-словаря
 ./target-cpu/release/aaie.exe bpe corpus.txt --vocab 8192 --out chat_ru.vocab
 
-# 3. Pack the corpus into .aaie-ds (optional but recommended)
+# 3. Упаковка корпуса в .aaie-ds (необязательно, но рекомендуется)
 ./target-cpu/release/aaie.exe pack-dataset corpus.txt --vocab-file chat_ru.vocab --out chat_ru.aaie-ds
 ./target-cpu/release/aaie.exe verify-dataset chat_ru.aaie-ds
 
-# 4. Train
+# 4. Обучение
 AAIE_NO_OPT8=1 AAIE_NO_FUSED_BATCH=1 ./target-cpu/release/aaie.exe train-text corpus.txt \
   --vocab 8192 --vocab-file chat_ru.vocab \
   --tokens-in 'chat_ru.aaie-ds,chat_ru_val.aaie-ds' \
@@ -167,29 +167,29 @@ AAIE_NO_OPT8=1 AAIE_NO_FUSED_BATCH=1 ./target-cpu/release/aaie.exe train-text co
   --device gpu --eval-every 250 --val-batches 4 --data-store file \
   --save-best best.ckpt
 
-# 5. Chat with the model
+# 5. Чат с моделью
 chat.bat        # Windows
 ./chat.sh       # Linux
 ```
 
-## Measured results (dev card: RX 7600 / gfx1102)
+## Замеренные результаты (карта разработки: RX 7600 / gfx1102)
 
-- Training throughput: ~16,600 tokens/s (seq 2048, batch 8, resident path).
-- 130M-token pretrain (lr 0.001 cosine, no opt8): best val **2.9501**, no late collapse. The older lr 0.003 run collapsed after step ~1750 (best 3.5488, final 4.5868) — that diagnosis is confirmed by the clean run.
-- Model quality honestly: at ~150M tokens seen the model produces Russian-shaped phrases but **not coherent text** (greedy loops, temperature samples without meaning). The working estimate is ~500M tokens for coherent short answers at this size. This is a work in progress, not a finished chatbot.
+- Скорость обучения: ~16600 токенов/с (seq 2048, batch 8, resident-путь).
+- Претрейн на 130 млн токенов (lr 0.001 cosine, без opt8): лучший val **2.9501**, позднего развала нет. Старый прогон с lr 0.003 разваливался после шага ~1750 (best 3.5488, финал 4.5868) — диагноз подтверждён чистым прогоном.
+- Качество честно: при ~150 млн виденных токенов модель выдаёт русскообразные фразы, но **не связный текст** (петли на greedy, бессмысленные сэмплы). Рабочая оценка для связных коротких ответов на этом размере — ~500 млн токенов. Это работа в процессе, а не готовый чат-бот.
 
-## Design principles (see `agents.md`)
+## Принципы (см. `agents.md`)
 
-- GPU speed and trainability first; CPU is reference/fallback, not the target.
-- Simplicity over cleverness. No dead-feature sprawl in the default path.
-- Every speedup or quality claim needs a measurement on the same config; “not verified” is written when not verified.
-- Comments explain *why*, not *what*. One source of truth per rule (thresholds, architectures, defaults).
-- Interpretability by design: per-layer ternary distribution and activation stats are first-class tools, not afterthoughts.
+- Сначала скорость обучения на GPU и обучаемость; CPU — эталон и fallback, не цель.
+- Простота лучше хитрости. Никакого разрастания мёртвых фич в дефолтном пути.
+- Каждое заявление про ускорение или качество — с замером на том же конфиге; если не проверено — так и пишем.
+- Комментарии объясняют *почему*, а не *что*. Одно правило — один источник правды (пороги, архитектуры, дефолты).
+- Интерпретируемость по конструкции: распределение троичных весов и статистик активаций по слоям — первоклассные инструменты, а не довесок.
 
-## License
+## Лицензия
 
-Custom **AAIE License** — see [`LICENSE`](LICENSE). In short: free to download, modify, and use — including in closed-source projects and closed forks. **You may not sell the code itself or a modified version of it for money.**
+Своя **AAIE License** — см. [`LICENSE`](LICENSE). Коротко: скачивать, изменять и использовать можно бесплатно, в том числе в закрытых проектах и закрытых форках. **Продавать сам код или его изменённую версию за деньги нельзя.**
 
-## Status
+## Статус
 
-Active development. No releases yet. Checkpoints, datasets, and build outputs are git-ignored and never committed.
+Активная разработка. Релизов пока нет. Чекпоинты, датасеты и артефакты сборки в git не попадают (см. `.gitignore`).

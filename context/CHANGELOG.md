@@ -1064,3 +1064,13 @@ gradient checkpointing; генератор (forward_step) на GPU; большо
 
 - ADDED: `README.md` (EN), `README.ru.md` (RU), `LICENSE` (AAIE License: free use/modify, closed use allowed, no sale of the code itself).
 - CHANGED: `Cargo.toml` license MIT OR Apache-2.0 -> `LicenseRef-AAIE`.
+
+
+## Сессия 78 (2026-12-13) — первый коммит и push
+
+- ADDED: remote origin, первый коммит `2308e38` (124 файла: код, README RU/EN, LICENSE, context/, тесты), push в master на GitHub. Данные и сборки не закоммичены (.gitignore).
+
+
+## Сессия 79 (2026-12-13) — перестановка README
+
+- CHANGED: `README.md` — русский текст; `README.en.md` — английский. `README.ru.md` удалён.

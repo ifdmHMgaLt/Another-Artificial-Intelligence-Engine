@@ -1572,6 +1572,18 @@ chat.bat/chat.sh перенаправлены на `data/chatdata/run/best.ckpt`
 ## Сессия 77 (2026-12-13) — README (RU+EN) и лицензия AAIE
 
 - Создан приватный репозиторий `https://github.com/ifdmHMgaLt/Another-Artificial-Intelligence-Engine` (выбран SHA-1, лицензия None — своя).
-- Добавлены `README.md` (EN) и `README.ru.md` (RU): архитектура (плотная 25M, свёртка 13 тапов без Attention, BitNet b1.58), технологии, мультитаргет HIP (RDNA3/4, CDNA), датасет `.aaie-ds` v1, обучение/инференс, CLI, структура, тесты, известные пробелы (честно), замеренные результаты (16600 tok/s, val 2.9501 на 130M), быстрый старт.
+- Добавлены `README.md` (RU, главный) и `README.en.md` (EN): архитектура (плотная 25M, свёртка 13 тапов без Attention, BitNet b1.58), технологии, мультитаргет HIP (RDNA3/4, CDNA), датасет `.aaie-ds` v1, обучение/инференс, CLI, структура, тесты, известные пробелы (честно), замеренные результаты (16600 tok/s, val 2.9501 на 130M), быстрый старт.
 - Добавлена своя лицензия `LICENSE` (AAIE License): скачивать/менять/использовать можно бесплатно, в открытых и закрытых проектах и форках (исходники закрытого проекта показывать не обязательно); продавать сам код или изменённую версию за деньги нельзя. `Cargo.toml`: `license = "LicenseRef-AAIE"` (был MIT OR Apache-2.0), metadata ok.
 - Git: remote пока не добавлен, коммитов нет, push не делался (по правилам — только по слову пользователя).
+
+
+## Сессия 78 (2026-12-13) — первый push на GitHub
+
+- Репозиторий `https://github.com/ifdmHMgaLt/Another-Artificial-Intelligence-Engine` (приватный, SHA-1) получил первый коммит `2308e38` и push ветки master (PUSH_EXIT:0, ls-remote подтверждает HEAD).
+- Перед push: `git status` чистый по данным (.gitignore закрывает data/, target*/, *.ckpt, *.vocab), в индекс попали только исходники, документация, context/, kernels/, test/, scripts/ (124 файла). Локально заданы user.name=ifdmHMgaLt, user.email=ifdmHMgaLt@users.noreply.github.com. Remote origin добавлен.
+- Прогон pre208 не затронут (на 21:22 — шаг 1000-1500, val best 2.9171).
+
+
+## Сессия 79 (2026-12-13) — русский README главным
+
+- По слову пользователя: `README.md` теперь русский (главный), английский — `README.en.md`. `README.ru.md` удалён. Взаимные ссылки исправлены (RU -> README.en.md, EN -> README.md).

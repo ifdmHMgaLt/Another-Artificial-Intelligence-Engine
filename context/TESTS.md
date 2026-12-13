@@ -586,3 +586,14 @@ step 60 (val 5.0166); `aaie inspect` прочитал 25 тензоров и tag
 
 - `cargo metadata --no-deps`: license = LicenseRef-AAIE, ok.
 - `git status`: README.md, README.ru.md, LICENSE untracked, ничего не закоммичено. Прогон pre208 не затронут (шаг 1000 на 21:20).
+
+
+## Сессия 78 (2026-12-13) — проверка перед push
+
+- `git check-ignore`: data/.../pre208.log, pre150.ckpt, target-cpu/release/aaie.exe — все игнорируются.
+- `git ls-remote origin` до и после: до — пуст, после — HEAD 2308e38cc6059affe8ac27929f036bb2289c92e0.
+
+
+## Сессия 79 (2026-12-13) — проверка перестановки
+
+- `head` обоих файлов: RU в README.md, EN в README.en.md; ссылки взаимные ок. Старый `README.ru.md` убран из STATE.md.
