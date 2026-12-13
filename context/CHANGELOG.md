@@ -1089,3 +1089,9 @@ gradient checkpointing; генератор (forward_step) на GPU; большо
 ## Сессия 82 (2026-12-13) — agents.md only EN
 
 - CHANGED: `agents.md` — only English. `agents.ru.md` deleted.
+
+
+## Сессия 83 (2026-12-13) — уборка scripts/
+
+- DELETED: 9 dead scripts in `scripts/` (old corpus download/convert/list one-offs and duplicates). Kept: `setup_linux.sh`, `build_chat_corpus2.py`.
+- CHANGED: comment in `src/corpus.rs` (no reference to deleted scripts).

@@ -1602,3 +1602,10 @@ chat.bat/chat.sh перенаправлены на `data/chatdata/run/best.ckpt`
 ## Сессия 82 (2026-12-13) — agents только на английском
 
 - По слову пользователя: русский дубль `agents.ru.md` удалён, ссылка на него убрана из `agents.md`. Остался только английский `agents.md` (агенты читают оба языка).
+
+
+## Сессия 83 (2026-12-13) — scripts/ почищен
+
+- Удалены 9 мёртвых скриптов: `build_chat_corpus.py` (v1, заменён v2), `dl_ruwiki.py`, `dl_ruwiki2.py`, `download_ruwiki.sh` (дубли скачивания Википедии), `dl_rutext.py`, `list_hf.py`, `list_ru_wiki.py` (разовые проверки), `parquet_to_text.py`, `parquet_to_text2.py` (движок читает Parquet сам). История — в git и STATE.md.
+- Осталось 2 живых файла: `setup_linux.sh` (нужен, agents.md) и `build_chat_corpus2.py` (собрал текущий корпус, повтор возможен).
+- Поправлен комментарий в `src/corpus.rs` (была ссылка на удалённые parquet_to_text*.py).

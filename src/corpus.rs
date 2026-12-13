@@ -17,8 +17,8 @@
 //! It is not a general Parquet library: nested types, other codecs and other physical types
 //! return a clear error instead of silently producing garbage.
 //!
-//! Documents come back in file order. Joining them with `"\n\n"` gives exactly the text the
-//! old Python `parquet_to_text*.py` scripts wrote, so BPE encoding matches the old pipeline.
+//! Documents come back in file order. Joining them with `"\n\n"` gives exactly the plain-text
+//! corpus the old external converter wrote, so BPE encoding matches the old pipeline.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
