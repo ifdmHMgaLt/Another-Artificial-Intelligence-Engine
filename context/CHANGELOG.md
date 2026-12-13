@@ -1083,4 +1083,9 @@ gradient checkpointing; генератор (forward_step) на GPU; большо
 
 ## Сессия 81 (2026-12-13) — agents.md EN
 
-- CHANGED: `agents.md` — английский текст; `agents.ru.md` — русский дубль.
+- CHANGED: `agents.md` — английский текст; `agents.ru.md` — русский дубль (удалён в сессии 82).
+
+
+## Сессия 82 (2026-12-13) — agents.md only EN
+
+- CHANGED: `agents.md` — only English. `agents.ru.md` deleted.

@@ -606,4 +606,9 @@ step 60 (val 5.0166); `aaie inspect` прочитал 25 тензоров и tag
 
 ## Сессия 81 (2026-12-13) — проверка agents EN/RU
 
-- `grep -c '^## '`: agents.md 12, agents.ru.md 12. Заголовки и ссылки на месте.
+- `grep -c '^## '`: agents.md 12 (agents.ru.md на тот момент 12, файл удалён в сессии 82). Заголовки и ссылки на месте.
+
+
+## Сессия 82 (2026-12-13) — проверка agents
+
+- `ls agents*.md`: только `agents.md`. Ссылок на `agents.ru.md` в agents.md/README нет.

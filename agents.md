@@ -1,7 +1,5 @@
 # Agents.md — AAIE
 
-[Русская версия — `agents.ru.md`](agents.ru.md)
-
 ## Stack
 
 - Core engine language: Rust (+ HIP kernels). Core, training, inference,
