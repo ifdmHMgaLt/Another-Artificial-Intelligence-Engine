@@ -1074,3 +1074,8 @@ gradient checkpointing; генератор (forward_step) на GPU; большо
 ## Сессия 79 (2026-12-13) — перестановка README
 
 - CHANGED: `README.md` — русский текст; `README.en.md` — английский. `README.ru.md` удалён.
+
+
+## Сессия 80 (2026-12-13) — стек в agents.md
+
+- CHANGED: `agents.md` §Стек — Python только в `scripts/` как вспомогательный инструмент; CUDA/NVIDIA запрещены явно.
