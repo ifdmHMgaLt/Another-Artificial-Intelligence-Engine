@@ -192,4 +192,8 @@ Custom **AAIE License** — see [`LICENSE`](LICENSE). In short: free to download
 
 ## Status
 
-Active development. No releases yet. Checkpoints, datasets, and build outputs are git-ignored and never committed.
+**Development frozen (15 December 2026). This is the final version of AAIE.**
+
+Why frozen: continuing the project on the assistant model Muse Ember 1.1 became too hard and too slow. The main quality blockers were found late: `tap_gate` (content-based token selection) had no GPU path for a long time, document start/end markers were missing from training, and role-based dialogue training never existed. By 15 December 2026 this still did not yield coherent text: the best model, be90 (val 2.9474, ~46M tokens), wrote whole Russian sentences but did not answer the question. The dataset and all model files were then deleted from disk; they were never in git.
+
+The code is left as-is for anyone who wants to continue it. To revive the project: rebuild a corpus, pack it with `--bos-eos`, add role training (`user:`/`assistant:`), and train from scratch.
