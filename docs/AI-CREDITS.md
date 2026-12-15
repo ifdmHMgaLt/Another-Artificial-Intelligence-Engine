@@ -7,3 +7,5 @@ Models and tools used during development of AAIE:
   training path, `tap_gate` on GPU, BOS/EOS markers in training,
   packing and training runs on the dev machine (RX 7600 / gfx1102),
   and this final frozen release.
+- CodebuffAI (GitHub organization) — the Freebuff account behind the
+  `codebuff-team` user above.
