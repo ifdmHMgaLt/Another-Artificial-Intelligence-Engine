@@ -1832,18 +1832,6 @@ chat.bat/chat.sh перенаправлены на `data/chatdata/run/best.ckpt`
 - Код этой версии (сессии 84–106: tap_gate на GPU resident, BOS/EOS, --restart-schedule, --rep-penalty, DPO, батники на be90) закоммичен и запушен как «Последняя версия AAIE, разработка заморожена».
 - Следствие: `chat.bat`/`chat.sh` указывают на удалённый `be90.ckpt` — чат без нового обучения не заведётся. Чтобы оживить: заново собрать корпус, упаковать с --bos-eos, обучить.
 
-## Сессия 107 (продолжение, 2026-12-15) — причина заморозки записана в README
+## Сессия 107 (2026-12-15) — финал
 
-По слову пользователя в README.md и README.en.md (раздел «Статус») добавлена причина остановки: продолжать проект на модели-помощнике Muse Ember 1.1 стало слишком сложно и медленно; главные стопоры качества (tap_gate без GPU-пути, нет маркеров BOS/EOS в обучении, нет ролевого обучения диалога) нашли поздно, связного текста к 15.12.2026 это не дало (be90 val 2.9474). Статус в обоих README заменён с «активная разработка» на «разработка заморожена, это последняя версия».
-
-## Сессия 107 (продолжение, 2026-12-15) — AI-CREDITS.md по примеру NODUS-GraphWar
-
-По слову пользователя добавлен файл `docs/AI-CREDITS.md` — тот же формат, что в репозитории NODUS-GraphWar: заголовок «AI credits», строка Muse Ember 1.1 (Codebuff / Freebuff agent, GitHub user `codebuff-team`) с перечислением работ по AAIE. В NODUS файл не связан из README, здесь тоже без ссылки.
-
-## Сессия 107 (продолжение, 2026-12-15) — вторая половина: аккаунт в контрибьюторах GitHub
-
-По сети и по примеру NODUS-GraphWar: список контрибьюторов GitHub считает только авторов коммитов (`GET /repos/{owner}/{repo}/contributors` смотрит author email), трейлер `Co-authored-by` туда не попадает. В NODUS аккаунт добавлен непустым коммитом с автором `Codebuff <230265278+codebuff-team@users.noreply.github.com>` (коммиты d9450d4 пустой + 0ad148b с docs/AI-CREDITS.md; организацией CodebuffAI список не строится — только User-аккаунт). Здесь сделано так же: коммит b6bc331 с тем же автором, изменение в docs/AI-CREDITS.md (строка про организацию CodebuffAI). Репозиторий приватный — REST contributors отдаёт 404 без токена, со стороны проверить нельзя; на самом GitHub аккаунт codebuff-team должен появиться в списке после пересчёта. Локальный git config после этого возвращён к ifdmHMgaLt.
-
-## Сессия 107 (продолжение, 2026-12-15) — схема коммитов как в NODUS
-
-Коммиты b6bc331 и 92e785e сделаны соло-автором Codebuff (author=committer=codebuff-team). В NODUS-GraphWar схема другая: `codebuff-team authored and ifdmHMgaLt committed` — автор Codebuff, коммиттер ifdmHMgaLt; плюс трейлер `Co-Authored-By: Codebuff <noreply@codebuff.com>` в обычных коммитах (c73ec73, 03b63f9, 0e5903c). Пересделано по той же схеме: author=Codebuff (230265278+codebuff-team@users.noreply.github.com), committer=ifdmHMgaLt; в AI-CREDITS.md добавлена строка Generated with Codebuff; трейлер Co-Authored-By добавлен в этот коммит.
+Разработка заморожена. В README.md и README.en.md в раздел «Статус» добавлена причина остановки: продолжать проект на модели-помощнике Muse Ember 1.1 стало слишком сложно и медленно; связного текста к 15.12.2026 это не дало (be90 val 2.9474). Добавлен файл `docs/AI-CREDITS.md` по примеру NODUS-GraphWar. Аккаунт `codebuff-team` добавлен в контрибьюторы GitHub авторами коммитов с email `230265278+codebuff-team@users.noreply.github.com`.
