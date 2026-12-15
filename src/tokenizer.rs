@@ -27,6 +27,15 @@ use rayon::prelude::*;
 /// Number of byte tokens at the bottom of the vocabulary.
 pub const BASE_VOCAB: usize = 256;
 
+/// BOS token id in a BOS/EOS model: `bpe_vocab` (first id after the BPE table).
+pub fn bos_id(bpe_vocab: usize) -> u32 { bpe_vocab as u32 }
+/// EOS token id in a BOS/EOS model: `bpe_vocab + 1`.
+pub fn eos_id(bpe_vocab: usize) -> u32 { bpe_vocab as u32 + 1 }
+/// Full model vocabulary with the two marker rows appended.
+pub fn model_vocab(bpe_vocab: usize, bos_eos: bool) -> usize {
+    bpe_vocab + if bos_eos { 2 } else { 0 }
+}
+
 /// Magic header of the on-disk vocabulary format.
 const MAGIC: &str = "AAIEBPE1";
 
@@ -249,9 +258,10 @@ impl Bpe {
         &self.merges
     }
 
-    /// Byte string of a token.
+    /// Byte string of a token. Marker ids (`>= vocab_size`) yield an empty slice instead
+    /// of panicking — they have no byte representation.
     pub fn token_bytes(&self, id: u32) -> &[u8] {
-        &self.tokens[id as usize]
+        self.tokens.get(id as usize).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
     /// Encode text to token ids (byte-pair merges applied by ascending rank).
@@ -302,7 +312,7 @@ impl Bpe {
     pub fn decode(&self, ids: &[u32]) -> Vec<u8> {
         let mut out = Vec::new();
         for &id in ids {
-            out.extend_from_slice(&self.tokens[id as usize]);
+            out.extend_from_slice(self.token_bytes(id));
         }
         out
     }

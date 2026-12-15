@@ -40,6 +40,7 @@ use crate::tensor::Tensor;
 
 
 // Split into submodules (each file stays under the 1500-line limit for GitHub).
+pub mod dpo;
 pub mod gpu_seed;
 pub mod resident;
 pub mod optim;
@@ -50,3 +51,4 @@ pub use self::optim::{AdamW, HybridOpt, muon_param_indices, newton_schulz_quinti
 pub use self::toy::{OptKind, RunReport, Schedule, TrainConfig, clip_grad_norm, evaluate_fixed, scheduled_lr, scheduled_wd, toy_example, train_on_loader, train_toy};
 pub use self::loop_run::{ResumeState, train_on_loaders};
 pub use self::sched_run::{evaluate, numeric_grad, train_on_loaders_sched};
+pub use self::dpo::{DpoConfig, PrefPair, dpo_step, ref_logprobs, seq_logprob, train_dpo};

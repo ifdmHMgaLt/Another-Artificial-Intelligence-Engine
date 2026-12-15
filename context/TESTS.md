@@ -617,3 +617,112 @@ step 60 (val 5.0166); `aaie inspect` прочитал 25 тензоров и tag
 ## Сессия 83 (2026-12-13) — проверка после уборки scripts/
 
 - `ls scripts/`: 2 файла. Grep по src/README/agents: живого кода на удалённые скрипты нет (один исторический комментарий в corpus.rs переписан). Прогон pre208 не затронут (21:29, шаг 1500).
+
+
+## Сессия 84 (2026-12-13) — pre208 генерация
+
+- Файл: `data/chatdata/run/pre208/pre208.ckpt` (best-val2.9171-step750). Тест: 4 промпта × (greedy, temp 0.8), 80 токенов, GPU — EXIT:0, вывод в `/tmp/pre208_gen.txt`.
+- Результат: связности нет (см. STATE сессия 84). Val pre208: 2.9154 -> 2.9171 -> 2.9725, скорость 16956.3 tok/s.
+
+
+## Сессия 85 (2026-12-13) — проверка флага и старт pre223
+
+- HIP-сборка ок. `--help` показывает `--restart-schedule`. Старт pre223: лог подтверждает restart («schedule restarted at step 0 (saved 8600/7937 ignored)»), GPU RX 7600 HIP, forward W1.58A8, без ошибок.
+
+
+## Сессия 86 (2026-12-13) — pre223 генерация
+
+- Файл: `data/chatdata/run/pre223/pre223.ckpt` (best-val2.9490-step900). Тест: 4 промпта × (greedy, temp 0.8), 80 токенов, GPU — EXIT:0, вывод в `/tmp/pre223_gen.txt`.
+- Результат: связности нет (см. STATE сессия 86). Val pre223: 2.9171 -> 3.0955 @400 -> 2.9490 @900, скорость 16545.4 tok/s.
+
+
+## Сессия 87 (2026-12-14) — проверка старта pre461
+
+- Лог подтверждает: resume `pre223/pre223.ckpt` (tag best-val2.9490-step900, optimizer t=9500, schedule restarted at step 0 (saved 900/900 ignored)), GPU RX 7600 gfx1102 HIP, forward W1.58A8, vocab saved, без ошибок.
+
+
+## Сессия 88 (2026-12-14) — диагностика после остановки pre461
+
+- Обучение остановлено вручную в 13:58, `pre461.ckpt` = val 2.9787 @11000.
+- CPU total 10%, Ryzen 5 5500 31%, GPU ~1.3% после остановки. Тепло во время прогона — GPU под полной нагрузкой 3 часа.
+- Диски: C 19.1 ГБ свободно, D 5.9 ГБ свободно (критично мало).
+- Точная температура GPU/CPU не измерена (нет rocm-smi на Windows, LibreHardwareMonitor не установлен) — не проверено.
+
+
+## Сессия 89 (2026-12-14) — проверка старта pre461b
+
+- Лог подтверждает: resume `pre461/pre461.ckpt` (tag best-val2.9787-step11000, optimizer t=20500, schedule step 11000/14500 — без restart), GPU RX 7600 gfx1102 HIP, без ошибок.
+
+
+## Сессия 90 (2026-12-14) — pre461b генерация
+
+- Файл: `data/chatdata/run/pre461b/pre461b.ckpt` (best-val2.9330-step750). Тест: 4 промпта x (greedy, temp 0.8), 80 токенов, GPU — EXIT:0, вывод в `/tmp/pre461b_gen.txt`.
+- Результат: связности нет (см. STATE сессия 90). Val pre461b: 2.9787 -> 2.9330 @750 -> 2.9553 @3500, скорость 16942.9 tok/s.
+
+
+## Сессия 92 (2026-12-14) — чат с temperature 0.4
+
+- Пользователь прогнал `chat` на `pre461b` с temperature 0.4 (5 реплик). Модель отвечает короткими грамматически целыми фразами без петель внутри ответа («Я не понимаю, о чем ты говоришь», «Ну, не знаю»), но по смыслу диалога не ведёт. Скорость чата 87-362 tok/s.
+
+
+## Сессия 94 (2026-12-14) — штраф за повторы `--rep-penalty` работает
+
+- Реализован `--rep-penalty` для `generate` и `chat` (дефолт 1.0 = выключен; в батниках 1.2): logit токена из последних 128 сгенерированных — положительный делится на коэффициент, отрицательный умножается. HIP-сборка ок (18 с).
+- Тест на `pre461b`, 60 токенов, seed 42, `/tmp/rep_test.txt`, EXIT:0. Greedy без штрафа — петля «Я не знаю.» x8; greedy со штрафом 1.2 — петля сломана со второй фразы («Но я не могу быть с тобой...», «Да.», «Нет, нет, нет!»). Temp 0.4 со штрафом — фразы разнообразнее, бессвязность по смыслу осталась (модель не обучена до связности, штраф это не лечит).
+
+
+## Сессия 95 (2026-12-14) — DPO сборка и демо-прогон
+
+- HIP-сборка ок: `cargo build --release --features hip --bin aaie` 27.15 с, EXIT:0 (предсуществующие warning'и только).
+- Демо `dpo-train` на `pre461b.ckpt`, `data/pairs_demo.txt` (9 пар из 10 триплетов — последняя тройка пустая-строка отброшена фильтром непустых строк... итого pairs=9): beta 0.1, lr 1e-6, steps 20, batch 4, sft 1.0 → EXIT:0, ~59-63 с CPU, last step loss 0.2186 / margin 1.4722 / acc 1.000. Чекпоинт записан (101142188 байт).
+- Генерация до/после (`generate`, temp 0.4, rep 1.2, seed 42, 40 токенов, CPU): форма изменилась, связности нет. DPO-эффект на генерацию вне демо-пар не проверен и не заявляется.
+
+
+## Сессия 96 (2026-12-14) — DPO 10 мин проверка
+
+- Прогон EXIT:0, файл `/tmp/dpo10_run.txt`: pairs 33, last step loss 0.0142 / margin 4.2595 / acc 1.000.
+- Генерация EXIT:0 на 4 промптах (temp 0.4, rep 1.2, seed 42, CPU, 40 токенов): связного текста нет, заученные chosen дословно не воспроизводятся.
+
+## Сессия 98 (2026-12-14) — осмотр: тесты parity/grad-check
+
+- Команда: `HIP_PATH='D:\tpas\AMD\ROCm' AAIE_GPU_ARCH=gfx1102 CARGO_TARGET_DIR=target-test cargo test --release --features hip --test inference --test mixer --test block_grad --test ternary_linear --test tokenizer --test data_loader --test convergence -- --test-threads=1`.
+- EXIT:0. Видимая часть: mixer 10/10 ok (включая tap_gate grad-check и stepwise-vs-batched), ternary_linear 10/10 ok (STE-градиенты, A8 vs f32 agreement), tokenizer 11/11 ok (round-trip, обучение детерминировано).
+- Не проверено в этой сессии: parity A8/fused-GPU decode против батчевого f32 на реальном чекпоинте (есть только toy CPU-тесты inference), фертильность BPE на русском, качество декодированных train-окон.
+
+## Сессия 99 (2026-12-14) — сборка и smoke tap-gate
+
+- HIP-сборка ок дважды (27.12 с и 18.28 с, EXIT:0).
+- Smoke tap-gate (seq 2048, 50 шагов): НЕ уложился в 295 с, процесс жил дальше — tap-gate идёт CPU-путём. Прогон убит вручную (`Stop-Process`), папка smoke удалена.
+- Основная проверка качества tg40 — после финиша: val из лога + генерация. До этого момента качество не заявляется.
+
+## Сессия 100 (2026-12-14) — tg40 генерация
+
+- Файл: `data/chatdata/run/tg40/tg40.ckpt` (best-val3.2226-step2400). Тесты: generate temp 0.4, generate greedy, chat one prompt, role-marked generate; `/tmp/tg40_gen.txt`, EXIT:0.
+- Результат: связности нет (см. STATE сессия 100). Роль-маркеры в промпте форму ответа не улучшили — в обучении их не было.
+
+## Сессия 101 (2026-12-14) — tg40b генерация
+
+- Файл: `data/chatdata/run/tg40b/tg40b.ckpt` (best-val3.1297-step2400). Тест: generate temp 0.4 + chat; `/tmp/tg40b_gen.txt`, EXIT:0.
+- Результат: связности нет; chat с ролевыми маркерами на модели без них в обучении даёт мусор в начале ответа.
+
+## Сессия 103 (2026-12-14) — parity и opt-тесты
+
+- Команда: `HIP_PATH='D:\tpas\AMD\ROCm' AAIE_GPU_ARCH=gfx1102 CARGO_TARGET_DIR=target-test cargo test --release --features hip --test block_grad --test inference --test mixer --test convergence -- --test-threads=1` — EXIT:0, все зелёные (block_grad 1/1, convergence 7/7, inference 6/6, mixer 10/10).
+- Команда: тот же набор с `--test hip_kernels` — 9 passed, 3 FAILED предсуществующих: `gpu_opt_step_matches_cpu_adamw_and_pack` (строка 444, "opt step failed"), `gpu_opt8_step_matches_cpu_quantized_reference` (строка 639, "opt8 step failed"), `gpu_opt8_stable_over_steps` (строка 709, "step 1"). Прочие GPU parity-тесты (fused block/head, gemm, gemm_tn, backward_input, ternary_gemm, muon) — ok.
+
+## Сессия 104 (2026-12-14) — tap_gate GPU parity + smoke скорость
+
+- `gpu_tapgate_block_matches_cpu` (новый, рандомный sel_w, forward/sel_grad/gate/val grads против CPU, допуск 1e-3..2e-2): ok.
+- `block_grad`: ok. `hip_kernels`: 9 passed + 3 предсуществующих FAILED (`gpu_opt_step_matches_cpu_adamw_and_pack`, `gpu_opt8_step_matches_cpu_quantized_reference`, `gpu_opt8_stable_over_steps`) — те же, что в сессии 103; не связаны с tap_gate.
+- Smoke `train-text --tap-gate --bos-eos` 300 шагов, seq 2048, batch 8, GPU: 4915200 токенов за 713.39 с = **6889.9 tok/s**, EXIT:0, `block fail` 0 раз (resident ни разу не упал в CPU). Сравнение на том же железе: plain conv seq2048 ~16545 tok/s (сессии 60/84); CPU tap_gate ~330 tok/s (сессия 99). Вывод: gated-ядра на GPU работают, стоят ~2.4× к plain conv на seq2048.
+- `pack-dataset --bos-eos` + `verify-dataset`: оба датасета CRC ok, vocab 8194.
+- be30 полный прогон (700 шагов, seq 2048, batch 8, `--tap-gate --bos-eos`, GPU resident): EXIT:0, 7193.5 tok/s measured (включая val-замеры), val 3.3439 @700, падений в CPU fallback не было. Генерация `generate` temp 0.4 rep 1.2 на 3 промптах отработала (vocab 8194 из чекпоинта подхвачен).
+
+## Сессия 105 (2026-12-14) — be90 генерация
+
+- `chat` на be90.ckpt (temp 0.4, rep 1.2, seed 42, prompt «Привет, сегодня прекрасная погода, не правда ли?»): вывод целыми предложениями, 125 tok/s, RAM 532 MiB; GPU decode не сработал с tap_gate (CPU stateful путь) — как и ожидалось из кода.
+- `generate` на be90.ckpt.step (CPU, 3 промпта): предложения целые, смысл не по запросу.
+
+## Сессия 107 (2026-12-15)
+
+- Проверка перед пушем: `git status` чист по data/ (датасета и чекпоинтов нет на диске). Тесты на замороженной версии не гонялись в этой сессии (состояние тестов — сессия 104: gpu_tapgate ок, 3 opt-теста красные предсуществующе).

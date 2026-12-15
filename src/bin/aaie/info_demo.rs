@@ -113,6 +113,24 @@ pub(super) fn demo(
     Ok(())
 }
 
+fn load_gen_cfg(saved: Option<aaie::model::Config>, bpe: &Bpe, d_model: usize, n_layers: usize, d_ff: usize, subln: bool, mixer: &str, attn_window: usize) -> aaie::model::Config {
+    if let Some(mut c) = saved {
+        // CFG vocab counts the BOS/EOS rows too when the flag is on; without CFG6
+        // the flag reads false and this is the historical BPE width.
+        c.vocab = aaie::tokenizer::model_vocab(bpe.vocab_size(), c.bos_eos);
+        c
+    } else {
+        let mut c = Config::text(aaie::tokenizer::model_vocab(bpe.vocab_size(), false));
+        c.d_model = d_model;
+        c.n_layers = n_layers;
+        c.d_ff = d_ff;
+        c.subln = subln;
+        c.kind = parse_mixer(mixer);
+        c.attn_window = attn_window;
+        c
+    }
+}
+
 /// Greedy or temperature sampling from a checkpoint, one token at a time.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn generate_text(
@@ -127,27 +145,14 @@ pub(super) fn generate_text(
     mixer: &str,
     attn_window: usize,
     temperature: f32,
+    rep_penalty: f32,
     seed: u64,
     device: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     apply_device(device);
     let bpe = Bpe::load(vocab_file)?;
     let ckpt = Checkpoint::read(checkpoint)?;
-    let cfg = if let Some(saved) = ckpt.cfg.clone() {
-        // Checkpoint carries its config (CFG1): flags are only a fallback for old files.
-        let mut c = saved;
-        c.vocab = bpe.vocab_size();
-        c
-    } else {
-        let mut c = Config::text(bpe.vocab_size());
-        c.d_model = d_model;
-        c.n_layers = n_layers;
-        c.d_ff = d_ff;
-        c.subln = subln;
-        c.kind = parse_mixer(mixer);
-        c.attn_window = attn_window;
-        c
-    };
+    let cfg = load_gen_cfg(ckpt.cfg.clone(), &bpe, d_model, n_layers, d_ff, subln, mixer, attn_window);
     cfg.assert_valid();
 
     let mut model = MiniModel::new(cfg.clone(), 7);
@@ -179,17 +184,26 @@ pub(super) fn generate_text(
     // path, otherwise chat silently stays on the slow f32 CPU path.
     model.set_a8_forward(true);
     let mut ids: Vec<usize> = bpe.encode(prompt).into_iter().map(|v| v as usize).collect();
+    if cfg.bos_eos {
+        ids.insert(0, aaie::tokenizer::bos_id(bpe.vocab_size()) as usize);
+    }
     if ids.is_empty() {
         ids = bpe.encode(" ").into_iter().map(|v| v as usize).collect();
+        if cfg.bos_eos {
+            ids.insert(0, aaie::tokenizer::bos_id(bpe.vocab_size()) as usize);
+        }
     }
     let prompt_len = ids.len();
+    let gen_start = prompt_len;
     model.reset_state();
     let mut logits = model.forward_continue(&ids);
     let mut rng = Rng::new(seed);
 
     for _ in 0..new {
         let row = logits.rows() - 1;
-        let tok = pick_token(&logits, row, temperature, &mut rng);
+        let recent = &ids[gen_start.min(ids.len())..];
+        let recent = if recent.len() > 128 { &recent[recent.len() - 128..] } else { recent };
+        let tok = pick_token(&logits, row, temperature, &mut rng, rep_penalty, recent);
         ids.push(tok);
         #[cfg(feature = "hip")]
         {
@@ -306,10 +320,17 @@ pub(super) fn print_turn_stats(elapsed_s: f32, tokens: usize) {
 }
 
 /// One conversation turn: the model continues the transcript, token by token.
+///
+/// Transcript format (must match training): `user: <text>\nassistant: <text>\n\n` per turn.
+/// The old bare `«text\n»` prompt taught the model nothing about roles, so replies ran
+/// into the next document. The role markers are the cheap fix used together with the
+/// tap-gate default; they cost two ordinary BPE tokens.
 pub(super) struct ChatSession {
-    /// Everything said so far (user + model). The model gets the tail of it.
     transcript: String,
+    bos_eos: bool,
+    bpe_vocab: usize,
     temperature: f32,
+    rep_penalty: f32,
     new: usize,
     context: usize,
     rng: Rng,
@@ -323,10 +344,14 @@ impl ChatSession {
         user: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut text = std::mem::take(&mut self.transcript);
+        text.push_str("user: ");
         text.push_str(user);
-        text.push('\n');
+        text.push_str("\nassistant: ");
 
         let mut ids: Vec<usize> = bpe.encode(&text).into_iter().map(|v| v as usize).collect();
+        if self.bos_eos {
+            ids.insert(0, aaie::tokenizer::bos_id(self.bpe_vocab) as usize);
+        }
         if ids.is_empty() {
             ids.push(b' ' as usize);
         }
@@ -340,21 +365,27 @@ impl ChatSession {
         let mut generated = 0usize;
         model.reset_state();
         let mut logits = model.forward_continue(&ids);
+        let mut generated_ids: Vec<usize> = Vec::new();
         let mut bytes: Vec<u8> = Vec::new();
         let mut printed = 0usize;
         let mut stop = false;
 
         for _ in 0..self.new {
             let row = logits.rows() - 1;
-            let tok = pick_token(&logits, row, self.temperature, &mut self.rng);
+            let recent = if generated_ids.len() > 128 { &generated_ids[generated_ids.len() - 128..] } else { &generated_ids[..] };
+            let tok = pick_token(&logits, row, self.temperature, &mut self.rng, self.rep_penalty, recent);
+            generated_ids.push(tok);
             generated += 1;
             let tb = bpe.token_bytes(tok as u32);
-            match tb.iter().position(|&c| c == b'\n') {
-                Some(p) => {
-                    bytes.extend_from_slice(&tb[..p]);
-                    stop = true;
-                }
-                None => bytes.extend_from_slice(tb),
+            bytes.extend_from_slice(tb);
+            if self.bos_eos && tok as u32 == aaie::tokenizer::eos_id(self.bpe_vocab) {
+                stop = true;
+            }
+            // Stop at the document end the packer writes ("\n\n"); a single newline
+            // inside a reply is ordinary text, not a turn boundary. With BOS/EOS
+            // the marker token itself is the boundary.
+            if bytes.windows(2).any(|w| w == b"\n\n") {
+                stop = true;
             }
             // Print only the complete UTF-8 prefix: a token can split a character.
             match std::str::from_utf8(&bytes[printed..]) {
@@ -386,9 +417,15 @@ impl ChatSession {
         println!();
         print_turn_stats(t0.elapsed().as_secs_f32(), generated);
 
-        let reply = String::from_utf8_lossy(&bytes).into_owned();
-        text.push_str(&reply.trim_end());
-        text.push('\n');
+        // Reply ends at the first document separator; the separator itself is
+        // written back so the next turn starts after a real boundary.
+        let mut reply = String::from_utf8_lossy(&bytes).into_owned();
+        if let Some(p) = reply.find("\n\n") {
+            reply.truncate(p);
+        }
+        let reply = reply.trim_end().to_string();
+        text.push_str(&reply);
+        text.push_str("\n\n");
         // Keep the transcript short so encoding it stays cheap.
         if text.len() > 20_000 {
             let mut cut = text.len() - 10_000;
@@ -411,6 +448,7 @@ pub(super) fn chat(
     new: usize,
     context: usize,
     temperature: f32,
+    rep_penalty: f32,
     seed: u64,
     d_model: usize,
     n_layers: usize,
@@ -423,20 +461,7 @@ pub(super) fn chat(
     apply_device(device);
     let bpe = Bpe::load(vocab_file)?;
     let ckpt = Checkpoint::read(checkpoint)?;
-    let cfg = if let Some(saved) = ckpt.cfg.clone() {
-        let mut c = saved;
-        c.vocab = bpe.vocab_size();
-        c
-    } else {
-        let mut c = Config::text(bpe.vocab_size());
-        c.d_model = d_model;
-        c.n_layers = n_layers;
-        c.d_ff = d_ff;
-        c.subln = subln;
-        c.kind = parse_mixer(mixer);
-        c.attn_window = attn_window;
-        c
-    };
+    let cfg = load_gen_cfg(ckpt.cfg.clone(), &bpe, d_model, n_layers, d_ff, subln, mixer, attn_window);
     cfg.assert_valid();
 
     let mut model = MiniModel::new(cfg.clone(), 7);
@@ -452,7 +477,10 @@ pub(super) fn chat(
     std::env::set_var("AAIE_GPU_FORCE", "1");
     let mut session = ChatSession {
         transcript: String::new(),
+        bos_eos: cfg.bos_eos,
+        bpe_vocab: bpe.vocab_size(),
         temperature,
+        rep_penalty,
         new,
         context,
         rng: Rng::new(seed),

@@ -1,24 +1,60 @@
 // split from src/bin/aaie.rs; see the parent file for the cli doc.
 use super::*;
 /// Greedy when `temperature <= 0`, otherwise a softmax sample.
-pub(super) fn pick_token(logits: &Tensor, row: usize, temperature: f32, rng: &mut Rng) -> usize {
+///
+/// `rep_penalty > 1` divides the logit of every token already present in
+/// `recent` (the unit is meaningless at logit 0, so positive logits shrink
+/// and negative ones grow — the standard CTRL formulation), `<= 1` disables
+/// it. `recent` is capped by the caller to the last 128 tokens.
+pub(super) fn pick_token(
+    logits: &Tensor,
+    row: usize,
+    temperature: f32,
+    rng: &mut Rng,
+    rep_penalty: f32,
+    recent: &[usize],
+) -> usize {
+    let penalize = |v: f32, seen: bool| -> f32 {
+        if !seen || rep_penalty <= 1.0 {
+            return v;
+        }
+        if v > 0.0 { v / rep_penalty } else { v * rep_penalty }
+    };
+    let mut seen: Vec<bool> = Vec::new();
+    if rep_penalty > 1.0 && !recent.is_empty() {
+        let width = logits.row(row).len();
+        seen = vec![false; width];
+        for &t in recent {
+            if t < width {
+                seen[t] = true;
+            }
+        }
+    }
     let r = logits.row(row);
     if temperature <= 0.0 {
         let mut best = 0usize;
-        for (i, &v) in r.iter().enumerate() {
-            if v > r[best] {
+        let mut best_v = penalize(r[0], seen.get(0).copied().unwrap_or(false));
+        for (i, &v) in r.iter().enumerate().skip(1) {
+            let pv = penalize(v, seen.get(i).copied().unwrap_or(false));
+            if pv > best_v {
                 best = i;
+                best_v = pv;
             }
         }
         return best;
     }
     let mut max = f32::NEG_INFINITY;
-    for &v in r {
-        if v > max {
-            max = v;
+    for (i, &v) in r.iter().enumerate() {
+        let pv = penalize(v, seen.get(i).copied().unwrap_or(false));
+        if pv > max {
+            max = pv;
         }
     }
-    let weights: Vec<f32> = r.iter().map(|&v| ((v - max) / temperature).exp()).collect();
+    let weights: Vec<f32> = r
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| ((penalize(v, seen.get(i).copied().unwrap_or(false)) - max) / temperature).exp())
+        .collect();
     let total: f32 = weights.iter().sum();
     let mut u = rng.next_f32() * total;
     for (i, w) in weights.iter().enumerate() {
@@ -109,7 +145,7 @@ pub(super) fn tmp_sibling(out: &Path) -> PathBuf {
 
 pub(super) fn pack_dataset(
     corpus: &Path, format: &str, column: Option<String>, min_doc_bytes: usize,
-    vocab_file: &Path, out: &Path, val_every_n: usize, val_out: &Option<PathBuf>,
+    vocab_file: &Path, out: &Path, val_every_n: usize, val_out: &Option<PathBuf>, bos_eos: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use aaie::corpus::{for_each_document, CorpusFormat, CorpusOpts, DocSink};
     use aaie::dataset_format::{DatasetWriter, QUALITY_UNRATED};
@@ -120,6 +156,7 @@ pub(super) fn pack_dataset(
     let tmp_val = val_out.as_ref().map(|v| tmp_sibling(v));
     struct Sink<'a> {
         bpe: &'a aaie::tokenizer::Bpe,
+        bos_eos: bool,
         train: DatasetWriter,
         val: Option<DatasetWriter>,
         idx: usize,
@@ -133,8 +170,20 @@ pub(super) fn pack_dataset(
             if self.buf.is_empty() { return Ok(()); }
             let refs: Vec<&str> = self.buf.iter().map(|(t, _)| t.as_str()).collect();
             let encoded = self.bpe.encode_batch(&refs);
+            let vv = self.bpe.vocab_size();
             for ((_, is_val), toks) in self.buf.iter().zip(encoded.iter()) {
                 let w = if *is_val { self.val.as_mut() } else { Some(&mut self.train) };
+                let wrapped;
+                let toks = if self.bos_eos {
+                    wrapped = {
+                        let mut v = Vec::with_capacity(toks.len() + 2);
+                        v.push(aaie::tokenizer::bos_id(vv));
+                        v.extend_from_slice(toks);
+                        v.push(aaie::tokenizer::eos_id(vv));
+                        v
+                    };
+                    &wrapped
+                } else { toks };
                 match w {
                     Some(w) => w.push_doc(toks, QUALITY_UNRATED).map_err(|e| e.to_string())?,
                     None => {}
@@ -150,20 +199,23 @@ pub(super) fn pack_dataset(
             if text.len() < self.min_doc_bytes { return Ok(false); }
             let is_val = self.val_every_n > 0 && self.idx % self.val_every_n == self.val_every_n - 1;
             self.idx += 1;
-            let mut t = String::with_capacity(text.len() + 2);
-            t.push_str(text); t.push_str("\n\n");
+            let extra = if self.bos_eos { 0 } else { 2 };
+            let mut t = String::with_capacity(text.len() + extra);
+            t.push_str(text);
+            if !self.bos_eos { t.push_str("\n\n"); }
             self.buf_bytes += t.len();
             self.buf.push((t, is_val));
             if self.buf_bytes >= (16 << 20) { self.flush()?; }
             Ok(false)
         }
     }
-    let train_w = DatasetWriter::create(&tmp, bpe.vocab_size() as u64)?;
+    let hdr_vocab = aaie::tokenizer::model_vocab(bpe.vocab_size(), bos_eos) as u64;
+    let train_w = DatasetWriter::create(&tmp, hdr_vocab)?;
     let val_w = match (&tmp_val, val_out) {
-        (Some(tv), Some(_)) => Some(DatasetWriter::create(tv, bpe.vocab_size() as u64)?),
+        (Some(tv), Some(_)) => Some(DatasetWriter::create(tv, hdr_vocab)?),
         _ => None,
     };
-    let mut sink = Sink { bpe: &bpe, train: train_w, val: val_w, idx: 0, val_every_n, min_doc_bytes, buf: Vec::new(), buf_bytes: 0 };
+    let mut sink = Sink { bpe: &bpe, bos_eos, train: train_w, val: val_w, idx: 0, val_every_n, min_doc_bytes, buf: Vec::new(), buf_bytes: 0 };
     let (n, bytes) = for_each_document(corpus, fmt, &opts, &mut sink)?;
     sink.flush()?;
     let info = sink.train.finish()?;
@@ -195,6 +247,7 @@ pub(super) fn encode_corpus_streaming(
     budget: usize,
     dir: &Path,
     collect_val: bool,
+    bos_eos: bool,
 ) -> Result<(Bpe, aaie::data::Dataset, Option<aaie::data::Dataset>, String, usize, usize), Box<dyn std::error::Error>>
 {
     use aaie::corpus::{for_each_document, DocSink};
@@ -270,6 +323,7 @@ pub(super) fn encode_corpus_streaming(
     // `Dataset::encode_doc`, and the flush preserves order.
     struct Encoder<'a> {
         bpe: &'a Bpe,
+        bos_eos: bool,
         train: StoreBuilder,
         val: Option<StoreBuilder>,
         val_every_n: usize,
@@ -289,7 +343,19 @@ pub(super) fn encode_corpus_streaming(
             }
             let refs: Vec<&str> = self.buf.iter().map(|(t, _)| t.as_str()).collect();
             let encoded = self.bpe.encode_batch(&refs);
+            let vv = self.bpe.vocab_size();
             for ((_, route), toks) in self.buf.iter().zip(encoded.iter()) {
+                let wrapped;
+                let toks = if self.bos_eos {
+                    wrapped = {
+                        let mut v = Vec::with_capacity(toks.len() + 2);
+                        v.push(aaie::tokenizer::bos_id(vv));
+                        v.extend_from_slice(toks);
+                        v.push(aaie::tokenizer::eos_id(vv));
+                        v
+                    };
+                    &wrapped
+                } else { toks };
                 match route {
                     Route::Train => self.train.push(toks).map_err(|e| e.to_string())?,
                     Route::Val => {
@@ -317,7 +383,7 @@ pub(super) fn encode_corpus_streaming(
                     self.train_bytes += text.len() + 2;
                     let mut owned = String::with_capacity(text.len() + 2);
                     owned.push_str(text);
-                    owned.push_str("\n\n");
+                    if !self.bos_eos { owned.push_str("\n\n"); }
                     self.buf_bytes += owned.len();
                     self.buf.push((owned, route));
                     if self.buf_bytes >= (16 << 20) {
@@ -329,7 +395,7 @@ pub(super) fn encode_corpus_streaming(
                     self.val_bytes += text.len() + 2;
                     let mut owned = String::with_capacity(text.len() + 2);
                     owned.push_str(text);
-                    owned.push_str("\n\n");
+                    if !self.bos_eos { owned.push_str("\n\n"); }
                     self.buf_bytes += owned.len();
                     self.buf.push((owned, route));
                     if self.buf_bytes >= (16 << 20) {
@@ -376,6 +442,7 @@ pub(super) fn encode_corpus_streaming(
     };
     let mut enc = Encoder {
         bpe,
+        bos_eos,
         train: train_b,
         val: val_b,
         val_every_n,
@@ -425,12 +492,14 @@ pub(super) fn encode_val_only(
     budget: usize,
     dir: &Path,
     bpe: &Bpe,
+    bos_eos: bool,
 ) -> Result<(aaie::data::Dataset, usize), Box<dyn std::error::Error>> {
     use aaie::corpus::{for_each_document, DocSink};
     use aaie::token_store::StoreBuilder;
     use aaie::data::Dataset;
         struct Enc<'a> {
         bpe: &'a Bpe,
+        bos_eos: bool,
         store: StoreBuilder,
         min_doc_bytes: usize,
         bytes: usize,
@@ -444,8 +513,17 @@ pub(super) fn encode_val_only(
             }
             let refs: Vec<&str> = self.buf.iter().map(|t| t.as_str()).collect();
             let encoded = self.bpe.encode_batch(&refs);
+            let vv = self.bpe.vocab_size();
             for toks in &encoded {
-                self.store.push(toks).map_err(|e| e.to_string())?;
+                if self.bos_eos {
+                    let mut v = Vec::with_capacity(toks.len() + 2);
+                    v.push(aaie::tokenizer::bos_id(vv));
+                    v.extend_from_slice(toks);
+                    v.push(aaie::tokenizer::eos_id(vv));
+                    self.store.push(&v).map_err(|e| e.to_string())?;
+                } else {
+                    self.store.push(toks).map_err(|e| e.to_string())?;
+                }
             }
             self.buf.clear();
             self.buf_bytes = 0;
@@ -460,7 +538,7 @@ pub(super) fn encode_val_only(
             self.bytes += text.len() + 2;
             let mut owned = String::with_capacity(text.len() + 2);
             owned.push_str(text);
-            owned.push_str("\n\n");
+            if !self.bos_eos { owned.push_str("\n\n"); }
             self.buf_bytes += owned.len();
             self.buf.push(owned);
             if self.buf_bytes >= (16 << 20) {
@@ -472,6 +550,7 @@ pub(super) fn encode_val_only(
     let store = StoreBuilder::new(mode, budget, dir)?;
     let mut enc = Enc {
         bpe,
+        bos_eos,
         store,
         min_doc_bytes: opts.min_doc_bytes,
         bytes: 0,

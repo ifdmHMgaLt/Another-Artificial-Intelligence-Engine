@@ -272,6 +272,12 @@ pub(crate) struct BlockKernels {
     pub(crate) conv_dx_gate: HipFunction,
     pub(crate) conv_dx_val: HipFunction,
     pub(crate) gain_dw: HipFunction,
+    /// Tap-gate kernels (session 104): `null` keeps the plain conv path.
+    pub(crate) sel_fwd: HipFunction,
+    pub(crate) mixer_zv_gated: HipFunction,
+    pub(crate) conv_dw_gated: HipFunction,
+    pub(crate) conv_dx_gate_gated: HipFunction,
+    pub(crate) sel_bwd: HipFunction,
 }
 
 impl BlockKernels {
@@ -310,6 +316,11 @@ impl BlockKernels {
             conv_dx_gate: n,
             conv_dx_val: n,
             gain_dw: n,
+            sel_fwd: n,
+            mixer_zv_gated: n,
+            conv_dw_gated: n,
+            conv_dx_gate_gated: n,
+            sel_bwd: n,
         }
     }
 

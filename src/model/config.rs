@@ -24,6 +24,10 @@ pub struct Config {
     pub d_ff: usize,
     /// Scale each convolution tap by an input-dependent scalar (see [`crate::mixer`]).
     pub tap_gate: bool,
+    /// BOS/EOS markers (`--bos-eos`): two extra token ids after the BPE vocabulary
+    /// (`vocab+2` in the embedding/head table, when `vocab` counts only BPE tokens).
+    /// Stored in checkpoint CFG6; old files read as off. Off = historical behaviour.
+    pub bos_eos: bool,
     /// Token mixer family.
     pub kind: MixerKind,
     /// Keys per token for [`MixerKind::Memory`] (includes the token itself).
@@ -96,6 +100,7 @@ impl Config {
             dilations: crate::mixer::DEFAULT_DILATIONS,
             d_ff: 64,
             tap_gate: false,
+            bos_eos: false,
             kind: MixerKind::Conv,
             attn_window: DEFAULT_WINDOW,
             subln: false,
@@ -122,6 +127,7 @@ impl Config {
             dilations: crate::mixer::DEFAULT_DILATIONS,
             d_ff: 128,
             tap_gate: false,
+            bos_eos: false,
             kind: MixerKind::Conv,
             attn_window: DEFAULT_WINDOW,
             subln: false,

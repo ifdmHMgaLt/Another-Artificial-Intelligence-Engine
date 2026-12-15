@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# Defaults: best checkpoint of the latest run (pre150, val 2.9154).
-CKPT="${AAIE_CKPT:-data/chatdata/run/pre150/pre150.ckpt}"
-VOCAB="${AAIE_VOCAB:-data/chatdata/run/pre150/pre150.ckpt.vocab}"
+# Defaults: be90 checkpoint (be series, tap_gate + BOS/EOS, val 2.9474, ~46M tokens).
+CKPT="${AAIE_CKPT:-data/chatdata/run/be90/be90.ckpt}"
+VOCAB="${AAIE_VOCAB:-data/chatdata/run/be90/be90.ckpt.vocab}"
 BIN="${AAIE_BIN:-target-cpu/release/aaie}"
 DMODEL="${AAIE_DMODEL:-512}"
 LAYERS="${AAIE_LAYERS:-8}"
@@ -22,4 +22,4 @@ done
 
 exec "$BIN" chat --checkpoint "$CKPT" --vocab-file "$VOCAB" \
   --d-model "$DMODEL" --n-layers "$LAYERS" --d-ff "$DFF" \
-  --mixer conv --device gpu --temperature 0.8 --new 120 --context 512 "$@"
+  --mixer conv --device gpu --temperature 0.4 --rep-penalty 1.2 --new 120 --context 2048 "$@"

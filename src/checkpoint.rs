@@ -195,6 +195,9 @@ impl Checkpoint {
             w.write_all(&(c.moe_experts as u64).to_le_bytes())?;
             w.write_all(&(c.moe_topk as u64).to_le_bytes())?;
             w.write_all(&(c.mtp_heads as u64).to_le_bytes())?;
+            // CFG6 tail: BOS/EOS markers. Old files end after CFG5 (markers off).
+            w.write_all(b"CFG6")?;
+            w.write_all(&[c.bos_eos as u8])?;
         }
         if let Some((t, m, v)) = &self.opt {
             w.write_all(OPT_MAGIC)?;
@@ -328,6 +331,7 @@ impl Checkpoint {
             cfg = Some(crate::model::Config {
                 vocab, d_model, n_layers, dilations, d_ff,
                 tap_gate: flags[0] != 0,
+                bos_eos: false,
                 kind: if kind_v == 1 { crate::model::MixerKind::Memory } else { crate::model::MixerKind::Conv },
                 attn_window,
                 subln: flags[1] != 0,
@@ -376,6 +380,12 @@ impl Checkpoint {
                     c.moe_topk = tk.max(1);
                     c.mtp_heads = mh;
                 }
+                have_more = r.read_exact(&mut tail).is_ok();
+            }
+            if &tail == b"CFG6" {
+                let mut bf = [0u8; 1];
+                r.read_exact(&mut bf)?;
+                if let Some(c) = cfg.as_mut() { c.bos_eos = bf[0] != 0; }
                 have_more = r.read_exact(&mut tail).is_ok();
             }
             if &tail != b"OPT1" { have_more = have_more && &tail == b"OPT1"; }

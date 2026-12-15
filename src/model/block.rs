@@ -123,7 +123,7 @@ impl Block {
         {
             let m = match &self.mixer {
                 // Pooled far memory has no device kernels yet: fall back to CPU honestly.
-                TokenMixer::Conv(m) if !m.cfg.tap_gate && m.cfg.pool_levels == 0 => m,
+                TokenMixer::Conv(m) if m.cfg.pool_levels == 0 => m,
                 _ => return None,
             };
             if !self.mlp.up.a8 || !self.mlp.down.a8 || self.mlp.subln.is_some() || self.mlp.act != ActKind::Silu || self.mup_scale != 1.0 {
@@ -134,6 +134,8 @@ impl Block {
                 return None;
             }
             Some(crate::backend::hip::BlockWeights {
+                tap_gate: m.cfg.tap_gate,
+                sel_w: if m.cfg.tap_gate { Some(&m.sel_w.data) } else { None },
                 up_codes_dev: None,
                 down_codes_dev: None,
                 up_down_codes_dev: None,
@@ -313,6 +315,7 @@ impl Block {
                             add_into(&mut m.gate_grad, &g.gate_dw);
                             add_into(&mut m.val_grad, &g.val_dw);
                             add_into(&mut m.gain_grad, &g.gain_dw);
+                            if m.cfg.tap_gate { add_into(&mut m.sel_grad, &g.sel_dw); }
                         }
                         return g.dx;
                     }

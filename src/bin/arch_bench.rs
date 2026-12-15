@@ -26,6 +26,7 @@ fn cfg(kind: MixerKind, dil: [usize; 12], window: usize, tap_gate: bool) -> Conf
         dilations: dil,
         d_ff: 128,
         tap_gate,
+        bos_eos: false,
         kind,
         attn_window: window,
         subln: false,

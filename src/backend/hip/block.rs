@@ -50,6 +50,11 @@ pub(crate) unsafe fn load_block_kernels(arch: &str) -> BlockKernels {
         conv_dx_gate: get("aaie_blk_conv_dx_gate"),
         conv_dx_val: get("aaie_blk_conv_dx_val"),
         gain_dw: get("aaie_blk_gain_dw"),
+        sel_fwd: get("aaie_blk_sel_fwd"),
+        mixer_zv_gated: get("aaie_blk_mixer_zv_gated"),
+        conv_dw_gated: get("aaie_blk_conv_dw_gated"),
+        conv_dx_gate_gated: get("aaie_blk_conv_dx_gate_gated"),
+        sel_bwd: get("aaie_blk_sel_bwd"),
     };
     // A module with any missing symbol is unusable; report it as absent so the caller falls back.
     if blk.rms_fwd.is_null()
@@ -172,10 +177,15 @@ pub struct BlockDenseDev {
     pub gate_w: HipDevicePtr,
     pub val_w: HipDevicePtr,
     pub gain_w: HipDevicePtr,
+    pub sel_w: HipDevicePtr,
     pub n2_w: HipDevicePtr,
 }
 
 pub struct BlockWeights<'a> {
+    /// Input-dependent tap gate `u [TAPS, dim]`, host copy (`None` = plain conv).
+    /// In resident mode the device-accurate pointer lives in `dense_dev.sel_w`.
+    pub sel_w: Option<&'a [f32]>,
+    pub tap_gate: bool,
     /// Resident packed codes (from the device optimizer pack), forwarded instead of the host
     /// codes when present. `None` keeps the host upload, bit-identical to the old path.
     pub up_codes_dev: Option<HipDevicePtr>,
@@ -211,6 +221,8 @@ pub struct BlockGrads {
     pub n2_dw: Vec<f32>,
     pub up_dw: Vec<f32>,
     pub down_dw: Vec<f32>,
+    /// Tap-gate gradient (empty when plain conv).
+    pub sel_dw: Vec<f32>,
 }
 
 /// Device segment layout of one block slot. `td` = tokens*dim, `tf` = tokens*d_ff elements.
@@ -220,6 +232,7 @@ pub(crate) struct BlockLayout {
     pub(crate) gatew: usize,
     pub(crate) valw: usize,
     pub(crate) gain: usize,
+    pub(crate) selw: usize,
     pub(crate) n2w: usize,
     pub(crate) up_codes: usize,
     pub(crate) down_codes: usize,
@@ -237,6 +250,7 @@ pub(crate) struct BlockLayout {
     pub(crate) z2: usize,
     pub(crate) rms2: usize,
     pub(crate) acts_up: usize,
+    pub(crate) sel_cache: usize,
     pub(crate) scales_up: usize,
     pub(crate) hup: usize,
     pub(crate) gact: usize,
@@ -254,6 +268,8 @@ pub(crate) struct BlockLayout {
     pub(crate) dz: usize,
     pub(crate) da: usize,
     pub(crate) tmp: usize,
+    pub(crate) dr: usize,
+    pub(crate) gselw: usize,
     // gradient outputs
     pub(crate) g_n1w: usize,
     pub(crate) g_gatew: usize,
@@ -297,6 +313,7 @@ pub(crate) fn block_layout(tokens: usize, dim: usize, d_ff: usize, taps: usize) 
     let gatew = seg!(dim * taps * 4);
     let valw = seg!(dim * taps * 4);
     let gain = seg!(dim * 4);
+    let selw = seg!(taps * dim * 4);
     let n2w = seg!(dim * 4);
     let up_codes = seg!(d_ff * dim.div_ceil(4));
     let down_codes = seg!(dim * d_ff.div_ceil(4));
@@ -316,6 +333,7 @@ pub(crate) fn block_layout(tokens: usize, dim: usize, d_ff: usize, taps: usize) 
     let z2 = seg!(td);
     let rms2 = seg!(tokens * 4);
     let acts_up = seg!(tokens * dim);
+    let sel_cache = seg!(tokens * taps * 4);
     let scales_up = seg!(tokens * 4);
     let hup = seg!(tf);
     let gact = seg!(tf);
@@ -333,6 +351,8 @@ pub(crate) fn block_layout(tokens: usize, dim: usize, d_ff: usize, taps: usize) 
     let dz = seg!(td);
     let da = seg!(td);
     let tmp = seg!(td);
+    let dr = seg!(tokens * taps * 4);
+    let gselw = seg!(taps * dim * 4);
     // Gradient outputs (downloaded segment by segment).
     let g_n1w = seg!(dim * 4);
     let g_gatew = seg!(dim * taps * 4);
@@ -350,6 +370,7 @@ pub(crate) fn block_layout(tokens: usize, dim: usize, d_ff: usize, taps: usize) 
         gatew,
         valw,
         gain,
+        selw,
         n2w,
         up_codes,
         down_codes,
@@ -367,6 +388,7 @@ pub(crate) fn block_layout(tokens: usize, dim: usize, d_ff: usize, taps: usize) 
         z2,
         rms2,
         acts_up,
+        sel_cache,
         scales_up,
         hup,
         gact,
@@ -383,6 +405,8 @@ pub(crate) fn block_layout(tokens: usize, dim: usize, d_ff: usize, taps: usize) 
         dz,
         da,
         tmp,
+        dr,
+        gselw,
         g_n1w,
         g_gatew,
         g_valw,
@@ -509,6 +533,7 @@ pub fn block_forward_res_seg(
             copy_in(lay.gatew, w.gate_w.as_ptr() as *const u8, dim * taps * 4, base_h);
             copy_in(lay.valw, w.val_w.as_ptr() as *const u8, dim * taps * 4, base_h);
             copy_in(lay.gain, w.gain.as_ptr() as *const u8, dim * 4, base_h);
+            if let Some(s) = w.sel_w { copy_in(lay.selw, s.as_ptr() as *const u8, taps * dim * 4, base_h); }
             copy_in(lay.n2w, w.n2_w.as_ptr() as *const u8, dim * 4, base_h);
         }
         if dev_upc.is_none() {
@@ -558,13 +583,14 @@ pub fn block_forward_res_seg(
                 dev.add(lay.$f) as HipDevicePtr
             };
         }
-        let (mut p_in, mut p_n1w, mut p_gatew, mut p_valw, mut p_gain, mut p_n2w) =
-            (p!(in_x), p!(n1w), p!(gatew), p!(valw), p!(gain), p!(n2w));
+        let (mut p_in, mut p_n1w, mut p_gatew, mut p_valw, mut p_gain, mut p_selw, mut p_n2w) =
+            (p!(in_x), p!(n1w), p!(gatew), p!(valw), p!(gain), p!(selw), p!(n2w));
         if let Some(d) = w.dense_dev {
             p_n1w = d.n1_w;
             p_gatew = d.gate_w;
             p_valw = d.val_w;
             p_gain = d.gain_w;
+            p_selw = d.sel_w;
             p_n2w = d.n2_w;
         }
         let (mut p_upc, mut p_downc, mut p_offs) = (p!(up_codes), p!(down_codes), p!(offs));
@@ -624,25 +650,56 @@ pub fn block_forward_res_seg(
                 return None;
             }
         }
-        // 2. conv mixer: a -> mz, v, gate, p (into had)
-        {
-            let mut seg_v = seg_i;
-            let mut args: [*mut c_void; 12] = [
+        // 2. conv mixer: a -> mz, v, gate, p (into had); tap-gate adds sel_fwd -> sel_cache.
+        if w.tap_gate {
+            if blk.sel_fwd.is_null() || blk.mixer_zv_gated.is_null() || p_selw.is_null() { return None; }
+            let mut p_selc = p!(sel_cache);
+            let mut args: [*mut c_void; 6] = [
                 &mut p_a as *mut _ as *mut c_void,
-                &mut p_gatew as *mut _ as *mut c_void,
-                &mut p_valw as *mut _ as *mut c_void,
-                &mut p_offs as *mut _ as *mut c_void,
-                &mut p_mz as *mut _ as *mut c_void,
-                &mut p_v as *mut _ as *mut c_void,
-                &mut p_gate as *mut _ as *mut c_void,
-                &mut p_had as *mut _ as *mut c_void,
+                &mut p_selw as *mut _ as *mut c_void,
+                &mut p_selc as *mut _ as *mut c_void,
                 &mut t_i as *mut _ as *mut c_void,
                 &mut d_i as *mut _ as *mut c_void,
                 &mut k_i as *mut _ as *mut c_void,
-                &mut seg_v as *mut _ as *mut c_void,
             ];
-            if !launch(rt, blk.mixer_zv, grid256(tokens * dim), (256, 1, 1), &mut args) {
-                return None;
+            if !launch(rt, blk.sel_fwd, grid256(tokens), (256, 1, 1), &mut args) { return None; }
+        }
+        {
+            let mut seg_v = seg_i;
+            if w.tap_gate {
+                let mut p_selc2 = p!(sel_cache);
+                let mut args: [*mut c_void; 13] = [
+                    &mut p_a as *mut _ as *mut c_void,
+                    &mut p_gatew as *mut _ as *mut c_void,
+                    &mut p_valw as *mut _ as *mut c_void,
+                    &mut p_offs as *mut _ as *mut c_void,
+                    &mut p_selc2 as *mut _ as *mut c_void,
+                    &mut p_mz as *mut _ as *mut c_void,
+                    &mut p_v as *mut _ as *mut c_void,
+                    &mut p_gate as *mut _ as *mut c_void,
+                    &mut p_had as *mut _ as *mut c_void,
+                    &mut t_i as *mut _ as *mut c_void,
+                    &mut d_i as *mut _ as *mut c_void,
+                    &mut k_i as *mut _ as *mut c_void,
+                    &mut seg_v as *mut _ as *mut c_void,
+                ];
+                if !launch(rt, blk.mixer_zv_gated, grid256(tokens * dim), (256, 1, 1), &mut args) { return None; }
+            } else {
+                let mut args: [*mut c_void; 12] = [
+                    &mut p_a as *mut _ as *mut c_void,
+                    &mut p_gatew as *mut _ as *mut c_void,
+                    &mut p_valw as *mut _ as *mut c_void,
+                    &mut p_offs as *mut _ as *mut c_void,
+                    &mut p_mz as *mut _ as *mut c_void,
+                    &mut p_v as *mut _ as *mut c_void,
+                    &mut p_gate as *mut _ as *mut c_void,
+                    &mut p_had as *mut _ as *mut c_void,
+                    &mut t_i as *mut _ as *mut c_void,
+                    &mut d_i as *mut _ as *mut c_void,
+                    &mut k_i as *mut _ as *mut c_void,
+                    &mut seg_v as *mut _ as *mut c_void,
+                ];
+                if !launch(rt, blk.mixer_zv, grid256(tokens * dim), (256, 1, 1), &mut args) { return None; }
             }
         }
         // 3. had = scale * H(p); m = had * gain

@@ -28,6 +28,7 @@ pub struct BlockGradTgts {
     pub gate: i64,
     pub val: i64,
     pub gain: i64,
+    pub sel: i64,
     pub n2: i64,
     pub up: i64,
     pub down: i64,

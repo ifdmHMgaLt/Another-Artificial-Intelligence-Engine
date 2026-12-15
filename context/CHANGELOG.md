@@ -1095,3 +1095,124 @@ gradient checkpointing; генератор (forward_step) на GPU; большо
 
 - DELETED: 9 dead scripts in `scripts/` (old corpus download/convert/list one-offs and duplicates). Kept: `setup_linux.sh`, `build_chat_corpus2.py`.
 - CHANGED: comment in `src/corpus.rs` (no reference to deleted scripts).
+
+
+## Сессия 84 (2026-12-13) — pre208 итог
+
+- DONE: pre208 finished (3560 steps, 58.3M tokens, 16956 tok/s). Val: start 2.9154 -> best 2.9171 @750 -> final 2.9725. No val gain on the cosine-floor lr.
+- TEST: generation on pre208 (greedy + temp 0.8) — still no coherent text; greedy loops, temp phrases are grammatical but meaningless.
+
+
+## Сессия 85 (2026-12-13) — --restart-schedule и pre223
+
+- NEW: `train-text --restart-schedule` — resume со свежим расписанием (игнорирует SCH1-позицию). Мотивация: продолжения pre150/pre208 шли на полу cosine (lr 0.0001) и val не двигали.
+- RUN: pre223 started 22:15 — resume pre208, 900 steps / 14.7M tokens, lr 0.0005, warmup 20, expected ~15 min.
+
+
+## Сессия 86 (2026-12-13) — pre223 итог
+
+- DONE: pre223 finished (900 steps, 14.7M tokens, 16545 tok/s). Val: 2.9171 -> 3.0955 @400 -> 2.9490 @900. Restart-schedule на коротком куске выигрыша не дал.
+- TEST: generation on pre223 (greedy + temp 0.8) — still no coherent text; greedy loops, temp phrases grammatical but meaningless, no broken tokens.
+
+
+## Сессия 87 (2026-12-14) — pre461 старт
+
+- RUN: pre461 started 10:55 — resume pre223, 14500 steps / 237.6M tokens, ~4 hours, lr 0.0007, warmup 100, `--restart-schedule`.
+
+
+## Сессия 88 (2026-12-14) — pre461 остановлен, диагностика
+
+- STOPPED: pre461 killed at user request (overheating complaint) at step ~11000+, best val 2.9787 @11000 saved.
+- DIAG: after stop CPU 10%, GPU ~1.3%. Disk D only 5.9 GB free. GPU temperature not measured — not verified.
+
+
+## Сессия 89 (2026-12-14) — pre461b старт
+
+- RUN: pre461b started 14:02 — resume pre461 (schedule continued 11000/14500, no restart), 3500 steps / 57.3M tokens, ~1 hour.
+
+
+## Сессия 90 (2026-12-14) — pre461b итог
+
+- DONE: pre461b finished (3500 steps, 57.3M tokens, 16942.9 tok/s). Val: 2.9787 -> best 2.9330 @750 -> final 2.9553. Total ~461M tokens, no coherent text.
+- TEST: generation on pre461b (greedy + temp 0.8) — still no coherent text; greedy loops, temp phrases grammatical but meaningless, no broken tokens.
+
+
+## Сессия 91 (2026-12-14) — батники на pre461b
+
+- CHANGED: `chat.bat`, `chat.sh` — дефолт теперь `pre461b/pre461b.ckpt` (val 2.9330).
+
+
+## Сессия 93 (2026-12-14) — temperature 0.4
+
+- CHANGED: `chat.bat`, `chat.sh` — default temperature 0.8 -> 0.4.
+
+
+## Сессия 94 (2026-12-14) — --rep-penalty
+
+- NEW: `generate`/`chat --rep-penalty` (default 1.0 off; last-128-token window, CTRL-style divide/multiply). `chat.bat`/`chat.sh` set 1.2 by default.
+
+
+## Сессия 95 (2026-12-14) — DPO (RLHF по парам)
+
+- NEW: `aaie dpo-train` — DPO по парам chosen/rejected с замороженной reference, на CPU-пути. `src/train/dpo.rs` (267) ядро, `src/bin/aaie/dpo_cmd.rs` (67) команда. Лосс `-logσ(β·Δ)`, SFT-якорь на chosen опционально.
+- DEMO: `data/pairs_demo.txt` (9 пар) на `pre461b`: 20 шагов, lr 1e-6 — loss 0.2186, margin 1.4722, acc 1.000 (~59 c, CPU). Чекпоинт `pre461b_dpo.ckpt`. Связности после нет — DPO учит предпочтениям пар, а не диалогу.
+
+
+## Сессия 96 (2026-12-14) — DPO 10 мин, 33 пары
+
+- DATA: `data/pairs_expanded.txt` — 33 пары chosen/rejected.
+- RUN: DPO на `pre461b`, beta 0.1, lr 1e-6, 170 шагов — loss 0.0142, margin 4.2595, acc 1.000. Чекпоинт `pre461b_dpo10.ckpt`. Связности после нет.
+
+## Сессия 97 (2026-12-14) — батники на pre461b_dpo10
+
+- CHANGED: `chat.bat`, `chat.sh` — дефолт теперь `pre461b_dpo10.ckpt` (DPO от pre461b).
+
+## Сессия 98 (2026-12-14) — осмотр кода: диагноз плато
+
+- INSPECTION: прочитан полный путь forward/backward/обучение/данные/генерация. Боевые прогоны шли на голой конфигурации (tap_gate/pool/subl/mup/peri-ln/moe/mtp/muon все выключены по дефолту CLI). Главный стопор — фиксированный (не входно-зависимый) миксер + хвост cosine на resume + склейка документов без маркеров. Подробности и ранжирование — STATE сессия 98.
+- TESTS: `cargo test --release --features hip --test inference --test mixer --test block_grad --test ternary_linear --test tokenizer --test data_loader --test convergence` — EXIT:0 (хвост вывода: mixer 10/10, ternary_linear 10/10, tokenizer 11/11 ok; inference/block_grad/data_loader/convergence — в обрезанной части, общий EXIT:0).
+
+## Сессия 99 (2026-12-14) — правки по осмотру + прогон tg40
+
+- CHANGED: AdamW beta2 0.95 -> 0.999; train-text --warmup дефолт 100, --stable-frac дефолт 0.8; chat --temperature дефолт 0.4; добавлен --no-tap-gate.
+- CHANGED: chat-транскрипт `user:`/`assistant:`, стоп по `\n\n`; chat.bat/sh дефолт tg40, --context 2048.
+- RUN: tg40 с нуля на GPU, плотные ближние тапы, 2400 шагов (см. STATE сессия 99). tap-gate в прогон не включён — GPU его не поддерживает, smoke умер на 50 шагах.
+
+## Сессия 100 (2026-12-14) — tg40 итог
+
+- RUN: tg40 финиш 16:15, val 3.2226 @2400, 13706 tok/s. Генерация: грамматичная, без связности (9.8M мало).
+- RUN: tg40b — продолжение ещё 2400 шагов с --restart-schedule, лог /tmp/tg40b.log.
+
+## Сессия 101 (2026-12-14) — tg40b итог
+
+- RUN: tg40b финиш 16:29, val 3.1297 @2400, 13968 tok/s. Суммарно tg ~19.7M токенов. Генерация: связности нет.
+- Вывод: объём без tap_gate/BOS-EOS не лечит (подтверждено на 20M и на старых 461M).
+
+## Сессия 102 (2026-12-14) — батники на tg40b
+
+- CHANGED: `chat.bat`, `chat.sh` — дефолт теперь `tg40b/tg40b.ckpt` (val 3.1297).
+
+## Сессия 103 (2026-12-14) — до-проход: HIP block/bwd, нормы, loss, тесты
+
+- TESTS: CPU parity зелёная (block_grad, inference 6/6, mixer 10/10, convergence 7/7). HIP hip_kernels: 9 ok, 3 предсуществующих падения в opt-тестах (`opt step failed` / `opt8 step failed` / `step 1`) — падают только тестовые вызовы device-оптимизатора, боевой resident-путь работает. Причина не разобрана (вероятно `opt_seed` без muon-состава vs гейт `opt_ready`) — задача на будущее, не стопор качества.
+- INSPECTION: `rmsnorm.rs` и `loss.rs` корректны (backward совпадает с док-формулой, z-loss с softmax-фактором). HIP block layout без sel-сегмента — tap_gate в resident не встанет без новых ядер. Fast bwd (WMMA int8 dx/dw) сверен с CPU в пределах 2e-2.
+- Итог: одной битой строчки нет; стопор архитектурный (linear mixer без tap_gate на GPU) + данные (нет BOS/EOS). Ранжирование — STATE сессия 103.
+
+## Сессия 104 (2026-12-14) — tap_gate на GPU + BOS/EOS
+
+- CODE (tap_gate HIP): новые ядра `aaie_blk_sel_fwd/mixer_zv_gated/conv_dw_gated/conv_dx_gate_gated/sel_bwd` в `kernels/block.hip`; поля полей `BlockKernels` (`src/backend/hip/runtime.rs`), `BlockWeights.sel_w/tap_gate`, `BlockDenseDev.sel_w`, `BlockGrads.sel_dw`, сегменты layout-в `src/backend/hip/block.rs`; gated-ветка + download sel_dw (9 сегментов) в `src/backend/hip/block_bwd.rs` (убраны мёртвые `args`/`sel_pre`); `BlockGradTgts.sel` в `src/backend/hip/opt.rs`; снят запрет в `gpu_weights()` + `sel_grad` в host-backward (`src/model/block.rs`); BO sel в `src/train/resident.rs`. Тест `gpu_tapgate_block_matches_cpu` в `test/hip_kernels.rs`.
+- CODE (BOS/EOS): `Config.bos_eos` (`src/model/config.rs`), секция `CFG6` (`src/checkpoint.rs`), хелперы `bos_id/eos_id/model_vocab` (`src/tokenizer.rs`), `--bos-eos` в `train-text`/`pack-dataset` (`src/bin/aaie.rs`, `train_text.rs`, `bpe_pack.rs`), BOS-препенд + EOS-стоп в `generate`/`chat` (`src/bin/aaie/info_demo.rs`). `bos_eos=false` — бит-в-бит старое поведение.
+- DATA: перепакован корпус в `chat_ru_be.aaie-ds`/`chat_ru_be_val.aaie-ds` (vocab 8194, CRC ok).
+- RUN: smoke 300 шагов seq2048 с tap_gate+bos_eos — 6889 tok/s GPU resident (block fail 0); запущен be30 (700 шагов ≈ 28 мин по замеру).
+- DOC: help-текст `--tap-gate` обновлён (больше не врёт про CPU fallback).
+- RUN be30: 700 шагов, 11.47M токенов, 1594 с, 7193.5 tok/s, val 4.3442→3.3439 @700 (best `data/chatdata/run/be30/be30.ckpt`). Генерация проверена на 3 промптах: фразы русские, связности нет (объём мал, val не вышел на плато).
+
+## Сессия 105 (2026-12-14) — be90 финиш
+
+- RUN be90: resume be30, 2100 шагов, 34.4M токенов (суммарно be ~45.9M), финиш 20:38 EXIT:0. Val 2.9474 @2100 best (`data/chatdata/run/be90/be90.ckpt`). Скорость: ~7000 tok/s по ходу (34.4M за ~81 мин с val-замерами).
+- Генерация: целые русские предложения есть; связности с вопросом нет, грамматика с ошибками. Критерий дедлайна «целые предложения без проблем» — частично (целые да, без проблем нет).
+
+## Сессия 107 (2026-12-15) — последняя версия, разработка заморожена
+
+- Датасет и все файлы моделей удалены с диска (50 ГБ). В git код не входили и не входят (.gitignore).
+- Запушен коммит со всеми незакоммиченными изменениями сессий 84–106.

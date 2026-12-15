@@ -77,6 +77,8 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
         gain: i64,
 
+        sel: i64,
+
         n2: i64,
 
         up: i64,
@@ -95,6 +97,8 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
         gain_pi: usize,
 
+        sel_pi: usize,
+
         n2_pi: usize,
 
     }
@@ -103,7 +107,7 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
     for (slot, _b) in model.blocks.iter().enumerate() {
 
-        let mut bo = BO { slot, n1: off_of(pi), gate: 0, val: 0, gain: 0, n2: 0, up: 0, down: 0, up_pi: 0, down_pi: 0, n1_pi: pi, gate_pi: 0, val_pi: 0, gain_pi: 0, n2_pi: 0 };
+        let mut bo = BO { slot, n1: off_of(pi), gate: 0, val: 0, gain: 0, sel: 0, n2: 0, up: 0, down: 0, up_pi: 0, down_pi: 0, n1_pi: pi, gate_pi: 0, val_pi: 0, gain_pi: 0, sel_pi: 0, n2_pi: 0 };
 
         pi += 1; // norm1
 
@@ -112,6 +116,8 @@ pub(crate) fn gpu_resident_core_defer_loss(
         bo.val_pi = pi; bo.val = off_of(pi); pi += 1;
 
         bo.gain_pi = pi; bo.gain = off_of(pi); pi += 1;
+
+        if cfg.tap_gate { bo.sel_pi = pi; bo.sel = off_of(pi); pi += 1; }
 
         bo.n2_pi = pi; bo.n2 = off_of(pi); pi += 1;
 
@@ -135,7 +141,7 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
     if embed_off < 0 || head_off < 0 || norm_f_off < 0
 
-        || bos.iter().any(|b| b.n1 < 0 || b.gate < 0 || b.val < 0 || b.gain < 0 || b.n2 < 0 || b.up < 0 || b.down < 0)
+        || bos.iter().any(|b| b.n1 < 0 || b.gate < 0 || b.val < 0 || b.gain < 0 || b.sel < 0 || b.n2 < 0 || b.up < 0 || b.down < 0)
 
     {
 
@@ -332,7 +338,7 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
                     let mut w = match b.gpu_weights() { Some(w) => w, None => { if dbg { eprintln!("fused fail fwd slot {}: gpu_weights None", bo.slot); } ok = false; break; } };
 
-                    w.dense_dev = Some(hipb::BlockDenseDev { n1_w: hipb::opt_param_p_ptr(bo.n1_pi), gate_w: hipb::opt_param_p_ptr(bo.gate_pi), val_w: hipb::opt_param_p_ptr(bo.val_pi), gain_w: hipb::opt_param_p_ptr(bo.gain_pi), n2_w: hipb::opt_param_p_ptr(bo.n2_pi) });
+                    w.dense_dev = Some(hipb::BlockDenseDev { n1_w: hipb::opt_param_p_ptr(bo.n1_pi), gate_w: hipb::opt_param_p_ptr(bo.gate_pi), val_w: hipb::opt_param_p_ptr(bo.val_pi), gain_w: hipb::opt_param_p_ptr(bo.gain_pi), sel_w: hipb::opt_param_p_ptr(bo.sel_pi), n2_w: hipb::opt_param_p_ptr(bo.n2_pi) });
 
                     w.up_down_codes_dev = Some((upc, downc));
 
@@ -416,7 +422,7 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
                         let mut w = match b.gpu_weights() { Some(w) => w, None => { if dbg { eprintln!("fused fail bwd slot {}: gpu_weights None", bo.slot); } ok = false; break; } };
 
-                        w.dense_dev = Some(hipb::BlockDenseDev { n1_w: hipb::opt_param_p_ptr(bo.n1_pi), gate_w: hipb::opt_param_p_ptr(bo.gate_pi), val_w: hipb::opt_param_p_ptr(bo.val_pi), gain_w: hipb::opt_param_p_ptr(bo.gain_pi), n2_w: hipb::opt_param_p_ptr(bo.n2_pi) });
+                        w.dense_dev = Some(hipb::BlockDenseDev { n1_w: hipb::opt_param_p_ptr(bo.n1_pi), gate_w: hipb::opt_param_p_ptr(bo.gate_pi), val_w: hipb::opt_param_p_ptr(bo.val_pi), gain_w: hipb::opt_param_p_ptr(bo.gain_pi), sel_w: hipb::opt_param_p_ptr(bo.sel_pi), n2_w: hipb::opt_param_p_ptr(bo.n2_pi) });
 
                         let (uc, _) = hipb::opt_packed_ptr(bo.up_pi);
 
@@ -430,7 +436,7 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
                         let (_, down_sd) = hipb::opt_packed_ptr(bo.down_pi);
 
-                        let tgts = hipb::BlockGradTgts { up_scale_dev: up_sd, down_scale_dev: down_sd, n1: bo.n1, gate: bo.gate, val: bo.val, gain: bo.gain, n2: bo.n2, up: bo.up, down: bo.down };
+                        let tgts = hipb::BlockGradTgts { up_scale_dev: up_sd, down_scale_dev: down_sd, n1: bo.n1, gate: bo.gate, val: bo.val, gain: bo.gain, sel: bo.sel, n2: bo.n2, up: bo.up, down: bo.down };
 
                         if hipb::block_backward_res_seg(bo.slot, &bt_dummy, &w, &offs, d_ff, Some(dy_dev), Some(&tgts), true, tokens).is_none() { if dbg { eprintln!("fused fail bwd slot {}: block_backward_res_seg None", bo.slot); } ok = false; break; }
 
@@ -559,6 +565,8 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
                 gain_w: hipb::opt_param_p_ptr(bo.gain_pi),
 
+                sel_w: hipb::opt_param_p_ptr(bo.sel_pi),
+
                 n2_w: hipb::opt_param_p_ptr(bo.n2_pi),
 
             });
@@ -664,6 +672,8 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
                 gain_w: hipb::opt_param_p_ptr(bo.gain_pi),
 
+                sel_w: hipb::opt_param_p_ptr(bo.sel_pi),
+
                 n2_w: hipb::opt_param_p_ptr(bo.n2_pi),
 
             });
@@ -690,7 +700,7 @@ pub(crate) fn gpu_resident_core_defer_loss(
 
                 down_scale_dev: down_sd,
 
-                n1: bo.n1, gate: bo.gate, val: bo.val, gain: bo.gain,
+                n1: bo.n1, gate: bo.gate, val: bo.val, gain: bo.gain, sel: bo.sel,
 
                 n2: bo.n2, up: bo.up, down: bo.down,
 

@@ -47,9 +47,11 @@ impl AdamW {
 
             lr,
 
-            beta1: 0.9,
+                        beta1: 0.9,
 
-            beta2: 0.95,
+            // 0.999 is the standard long-run value; 0.95 was the session-98 suspect for
+            // noisy updates on the cosine tail, where the second moment forgets too fast.
+            beta2: 0.999,
 
             eps: 1e-8,
 

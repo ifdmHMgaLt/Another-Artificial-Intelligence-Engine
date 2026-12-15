@@ -1261,6 +1261,204 @@ extern "C" __global__ void aaie_blk_conv_dx_val(
 
 
 
+// ---------------------------------------------------------------------------------------------
+// Tap-gate kernels (input-dependent tap weights r[t,j] = 2*sigmoid((u_j . x_t)/d)).
+// With u = 0 every r is exactly 1 and these match aaie_blk_mixer_zv / aaie_blk_conv_dw /
+// aaie_blk_conv_dx_gate+aaie_blk_conv_dx_val numerically; the plain path stays untouched
+// and is used whenever tap_gate is off. Backward mirrors CPU gated_conv_backward:
+//   dq = dz*G + dv*V; dx[xi] += dq*r; dr[t,j] = sum_c dq_c * x[xi,c];
+//   dG += dz*x[xi]*r; dV += dv*x[xi]*r; ds = dr*r*(1-r/2);
+//   dsel[j,c] += ds*x[t,c]/d; dx[t,c] += ds*u[j,c]/d.
+// sel_bwd runs in three modes (0: dr, 1: dsel, 2: dx-add) so no atomics are needed.
+// ---------------------------------------------------------------------------------------------
+
+extern "C" __global__ void aaie_blk_sel_fwd(
+    const float* __restrict__ x,     // [tokens, dim]
+    const float* __restrict__ sel_w, // [taps, dim]
+    float* __restrict__ r,           // [tokens, taps]
+    int tokens,
+    int dim,
+    int taps)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tokens) return;
+    const float* row = x + (long)t * dim;
+    float* rr = r + (long)t * taps;
+    const float inv_d = 1.0f / (float)dim;
+    for (int j = 0; j < taps; ++j) {
+        const float* u = sel_w + (long)j * dim;
+        float acc = 0.0f;
+        for (int c = 0; c < dim; ++c) acc += u[c] * row[c];
+        rr[j] = 2.0f * blk_sigmoid(acc * inv_d);
+    }
+}
+
+extern "C" __global__ void aaie_blk_mixer_zv_gated(
+    const float* __restrict__ x,
+    const float* __restrict__ gate_w,
+    const float* __restrict__ val_w,
+    const int* __restrict__ offs,
+    const float* __restrict__ r,     // [tokens, taps]
+    float* __restrict__ z,
+    float* __restrict__ v,
+    float* __restrict__ gate,
+    float* __restrict__ p,
+    int tokens,
+    int dim,
+    int taps,
+    int seg_len)
+{
+    const long idx = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    const long total = (long)tokens * dim;
+    if (idx >= total) return;
+    const int t = (int)(idx / dim);
+    const int c = (int)(idx % dim);
+    const int lt = (seg_len > 0) ? (t % seg_len) : t;
+    float zz = 0.0f;
+    float vv = 0.0f;
+    for (int j = 0; j < taps; ++j) {
+        const int o = offs[j];
+        if (o > lt) continue;
+        const float xv = x[(long)(t - o) * dim + c] * r[(long)t * taps + j];
+        zz += gate_w[c * taps + j] * xv;
+        vv += val_w[c * taps + j] * xv;
+    }
+    const float g = blk_sigmoid(zz);
+    z[idx] = zz;
+    v[idx] = vv;
+    gate[idx] = g;
+    p[idx] = vv * g;
+}
+
+// dw[c,j] = sum_{t>=o_j} dq[t,c] * a[t-o_j,c] * r[t,j], tokens ascending.
+extern "C" __global__ void aaie_blk_conv_dw_gated(
+    const float* __restrict__ dq,
+    const float* __restrict__ a,
+    const int* __restrict__ offs,
+    const float* __restrict__ r,
+    float* __restrict__ dw,
+    int tokens,
+    int dim,
+    int taps,
+    int seg_len)
+{
+    const long idx = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= (long)dim * taps) return;
+    const int c = (int)(idx / taps);
+    const int j = (int)(idx % taps);
+    const int o = offs[j];
+    float acc = 0.0f;
+    if (seg_len > 0) {
+        for (int s0 = 0; s0 < tokens; s0 += seg_len) {
+            const int te = (tokens - s0 < seg_len) ? tokens : s0 + seg_len;
+            for (int t = s0 + o; t < te; ++t) {
+                acc += dq[(long)t * dim + c] * a[(long)(t - o) * dim + c] * r[(long)t * taps + j];
+            }
+        }
+    } else {
+        for (int t = o; t < tokens; ++t) {
+            acc += dq[(long)t * dim + c] * a[(long)(t - o) * dim + c] * r[(long)t * taps + j];
+        }
+    }
+    dw[idx] = acc;
+}
+
+// dx[r,c] = sum_j (dz[r+o_j,c]*G[c,j] + dv[r+o_j,c]*V[c,j]) * r[r+o_j, j] — writes dx.
+extern "C" __global__ void aaie_blk_conv_dx_gate_gated(
+    const float* __restrict__ dz,
+    const float* __restrict__ dv,
+    const float* __restrict__ gate_w,
+    const float* __restrict__ val_w,
+    const int* __restrict__ offs,
+    const float* __restrict__ r,
+    float* __restrict__ dx,
+    int tokens,
+    int dim,
+    int taps,
+    int seg_len)
+{
+    const long idx = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    const long total = (long)tokens * dim;
+    if (idx >= total) return;
+    const int row = (int)(idx / dim);
+    const int c = (int)(idx % dim);
+    const int lt = (seg_len > 0) ? (row % seg_len) : row;
+    float acc = 0.0f;
+    for (int j = 0; j < taps; ++j) {
+        const int t = row + offs[j];
+        if (t >= tokens || (seg_len > 0 && lt + offs[j] >= seg_len)) continue;
+        const float dq = dz[(long)t * dim + c] * gate_w[c * taps + j]
+            + dv[(long)t * dim + c] * val_w[c * taps + j];
+        acc += dq * r[(long)t * taps + j];
+    }
+    dx[idx] = acc;
+}
+
+// mode 0: dr[t,j] = sum_c dq[t,c] * a[t-o_j,c] (0 when the tap is out of segment)
+// mode 1: dsel[j,c] = inv_d * sum_t ds[t,j] * a[t,c], ds = dr*r*(1-r/2)
+// mode 2: dx[t,c] += inv_d * sum_j ds[t,j] * u[j,c]
+extern "C" __global__ void aaie_blk_sel_bwd(
+    const float* __restrict__ dz,
+    const float* __restrict__ dv,
+    const float* __restrict__ gate_w,
+    const float* __restrict__ val_w,
+    const float* __restrict__ a,
+    const float* __restrict__ r,
+    const float* __restrict__ u,
+    const int* __restrict__ offs,
+    float* __restrict__ dr,
+    float* __restrict__ dsel,
+    float* __restrict__ dx,
+    int tokens,
+    int dim,
+    int taps,
+    int seg_len,
+    float inv_d,
+    int mode)
+{
+    if (mode == 0) {
+        const long idx = (long)blockIdx.x * blockDim.x + threadIdx.x;
+        if (idx >= (long)tokens * taps) return;
+        const int t = (int)(idx / taps);
+        const int j = (int)(idx % taps);
+        const int lt = (seg_len > 0) ? (t % seg_len) : t;
+        const int o = offs[j];
+        if (o > lt) { dr[idx] = 0.0f; return; }
+        const int xi = t - o;
+        float acc = 0.0f;
+        for (int c = 0; c < dim; ++c) {
+            const float dq = dz[(long)t * dim + c] * gate_w[c * taps + j]
+                + dv[(long)t * dim + c] * val_w[c * taps + j];
+            acc += dq * a[(long)xi * dim + c];
+        }
+        dr[idx] = acc;
+    } else if (mode == 1) {
+        const long idx = (long)blockIdx.x * blockDim.x + threadIdx.x;
+        if (idx >= (long)taps * dim) return;
+        const int j = (int)(idx / dim);
+        const int c = (int)(idx % dim);
+        float acc = 0.0f;
+        for (int t = 0; t < tokens; ++t) {
+            const float rv = r[(long)t * taps + j];
+            const float ds = dr[(long)t * taps + j] * rv * (1.0f - 0.5f * rv);
+            acc += ds * a[(long)t * dim + c];
+        }
+        dsel[idx] = acc * inv_d;
+    } else {
+        const long idx = (long)blockIdx.x * blockDim.x + threadIdx.x;
+        if (idx >= (long)tokens * dim) return;
+        const int t = (int)(idx / dim);
+        const int c = (int)(idx % dim);
+        float acc = 0.0f;
+        for (int j = 0; j < taps; ++j) {
+            const float rv = r[(long)t * taps + j];
+            const float ds = dr[(long)t * taps + j] * rv * (1.0f - 0.5f * rv);
+            acc += ds * u[(long)j * dim + c];
+        }
+        dx[idx] += acc * inv_d;
+    }
+}
+
 // dgamma[c] = sum_t dy[t,c] * had[t,c], tokens ascending.
 
 extern "C" __global__ void aaie_blk_gain_dw(

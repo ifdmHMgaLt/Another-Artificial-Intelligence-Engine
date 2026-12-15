@@ -68,7 +68,8 @@ pub fn block_backward_res_seg(
         + align_up(dim * 4)
         + align_up(dim * 4)
         + align_up(d_ff * dim * 4) * 2
-        + align_up(td_bytes);
+        + align_up(td_bytes)
+        + if w.tap_gate { align_up(taps * dim * 4) } else { 0 };
     let need = lay.dev_end.max(lay.in_end + out_total);
 
     let mut blocks = rt.blocks.lock().ok()?;
@@ -117,13 +118,14 @@ pub fn block_backward_res_seg(
                 dev.add(lay.$f) as HipDevicePtr
             };
         }
-        let (mut p_dy, mut p_n1w, mut p_gatew, mut p_valw, mut p_gain, mut p_n2w) =
-            (p!(in_x), p!(n1w), p!(gatew), p!(valw), p!(gain), p!(n2w));
+        let (mut p_dy, mut p_n1w, mut p_gatew, mut p_valw, mut p_gain, mut p_selw, mut p_n2w) =
+            (p!(in_x), p!(n1w), p!(gatew), p!(valw), p!(gain), p!(selw), p!(n2w));
         if let Some(d) = w.dense_dev {
             p_n1w = d.n1_w;
             p_gatew = d.gate_w;
             p_valw = d.val_w;
             p_gain = d.gain_w;
+            p_selw = d.sel_w;
             p_n2w = d.n2_w;
         }
         if let Some(d) = dev_dy {
@@ -145,9 +147,15 @@ pub fn block_backward_res_seg(
             p!(hup), p!(gact), p!(dg), p!(dh_acts), p!(dn2), p!(dhblk), p!(dhmix),
         );
         let (mut p_dv, mut p_dz, mut p_da, mut p_tmp) = (p!(dv), p!(dz), p!(da), p!(tmp));
-        let (mut p_gn1, mut p_ggate, mut p_gval, mut p_ggain, mut p_gn2, mut p_gup, mut p_gdown, mut p_gdx) = (
-            p!(g_n1w), p!(g_gatew), p!(g_valw), p!(g_gain), p!(g_n2w), p!(g_up), p!(g_down), p!(g_dx),
+        let (mut p_gn1, mut p_ggate, mut p_gval, mut p_ggain, mut p_gsel, mut p_gn2, mut p_gup, mut p_gdown, mut p_gdx) = (
+            p!(g_n1w), p!(g_gatew), p!(g_valw), p!(g_gain), p!(gselw), p!(g_n2w), p!(g_up), p!(g_down), p!(g_dx),
         );
+        let mut p_dr = p!(dr);
+        let mut p_selc = p!(sel_cache);
+        let mut inv_d_f = 1.0f32 / dim as f32;
+        let mut mode0 = 0 as c_int;
+        let mut mode1 = 1 as c_int;
+        let mut mode2 = 2 as c_int;
         let mut p_dwpart = p!(dwpart);
         let mat = d_ff * dim;
         let blk = &rt.blk;
@@ -421,6 +429,71 @@ pub fn block_backward_res_seg(
             ];
             run!(dv_dz, grid256(tokens * dim), (256, 1, 1), args);
         }
+        if w.tap_gate {
+            if blk.conv_dw_gated.is_null() || blk.conv_dx_gate_gated.is_null() || blk.sel_bwd.is_null() || p_selw.is_null() { return None; }
+            let mut args: [*mut c_void; 9] = [
+                &mut p_dz as *mut _ as *mut c_void,
+                &mut p_a as *mut _ as *mut c_void,
+                &mut p_offs as *mut _ as *mut c_void,
+                &mut p_selc as *mut _ as *mut c_void,
+                &mut p_ggate as *mut _ as *mut c_void,
+                &mut t_i as *mut _ as *mut c_void,
+                &mut d_i as *mut _ as *mut c_void,
+                &mut k_i as *mut _ as *mut c_void,
+                &mut seg_i as *mut _ as *mut c_void,
+            ];
+            run!(conv_dw_gated, grid256(dim * taps), (256, 1, 1), args);
+            let mut args: [*mut c_void; 9] = [
+                &mut p_dv as *mut _ as *mut c_void,
+                &mut p_a as *mut _ as *mut c_void,
+                &mut p_offs as *mut _ as *mut c_void,
+                &mut p_selc as *mut _ as *mut c_void,
+                &mut p_gval as *mut _ as *mut c_void,
+                &mut t_i as *mut _ as *mut c_void,
+                &mut d_i as *mut _ as *mut c_void,
+                &mut k_i as *mut _ as *mut c_void,
+                &mut seg_i as *mut _ as *mut c_void,
+            ];
+            run!(conv_dw_gated, grid256(dim * taps), (256, 1, 1), args);
+            let mut args11: [*mut c_void; 11] = [
+                &mut p_dz as *mut _ as *mut c_void,
+                &mut p_dv as *mut _ as *mut c_void,
+                &mut p_gatew as *mut _ as *mut c_void,
+                &mut p_valw as *mut _ as *mut c_void,
+                &mut p_offs as *mut _ as *mut c_void,
+                &mut p_selc as *mut _ as *mut c_void,
+                &mut p_da as *mut _ as *mut c_void,
+                &mut t_i as *mut _ as *mut c_void,
+                &mut d_i as *mut _ as *mut c_void,
+                &mut k_i as *mut _ as *mut c_void,
+                &mut seg_i as *mut _ as *mut c_void,
+            ];
+            run!(conv_dx_gate_gated, grid256(tokens * dim), (256, 1, 1), args11);
+            let mut a0: [*mut c_void; 17] = [
+                &mut p_dz as *mut _ as *mut c_void,
+                &mut p_dv as *mut _ as *mut c_void,
+                &mut p_gatew as *mut _ as *mut c_void,
+                &mut p_valw as *mut _ as *mut c_void,
+                &mut p_a as *mut _ as *mut c_void,
+                &mut p_selc as *mut _ as *mut c_void,
+                &mut p_selw as *mut _ as *mut c_void,
+                &mut p_offs as *mut _ as *mut c_void,
+                &mut p_dr as *mut _ as *mut c_void,
+                &mut p_gsel as *mut _ as *mut c_void,
+                &mut p_da as *mut _ as *mut c_void,
+                &mut t_i as *mut _ as *mut c_void,
+                &mut d_i as *mut _ as *mut c_void,
+                &mut k_i as *mut _ as *mut c_void,
+                &mut seg_i as *mut _ as *mut c_void,
+                &mut inv_d_f as *mut _ as *mut c_void,
+                &mut mode0 as *mut _ as *mut c_void,
+            ];
+            run!(sel_bwd, grid256(tokens * taps), (256, 1, 1), a0);
+            let mut a1 = a0; a1[16] = &mut mode1 as *mut _ as *mut c_void;
+            run!(sel_bwd, grid256(taps * dim), (256, 1, 1), a1);
+            let mut a2 = a0; a2[16] = &mut mode2 as *mut _ as *mut c_void;
+            run!(sel_bwd, grid256(tokens * dim), (256, 1, 1), a2);
+        } else {
         {
             let mut args: [*mut c_void; 8] = [
                 &mut p_dz as *mut _ as *mut c_void,
@@ -476,6 +549,7 @@ pub fn block_backward_res_seg(
             bmark_ev!(5);
             bmark!("convdxval");
         }
+        }
         bmark_ev!(6);
         // norm1 backward: da -> dx1 (into tmp segment reuse: dx1 into dhblk is taken, use dg? )
         // dhblk currently holds d(norm2 input). p_dn2 segment holds dh (residual grad) and must
@@ -522,11 +596,12 @@ pub fn block_backward_res_seg(
             if rt.st_axpy.is_null() {
                 return None;
             }
-            let pairs: [(HipDevicePtr, i64, usize); 7] = [
+            let pairs: [(HipDevicePtr, i64, usize); 8] = [
                 (p_gn1, t.n1, dim),
                 (p_ggate, t.gate, dim * taps),
                 (p_gval, t.val, dim * taps),
                 (p_ggain, t.gain, dim),
+                (p_gsel, t.sel, if w.tap_gate { taps * dim } else { 0 }),
                 (p_gn2, t.n2, dim),
                 (p_gup, t.up, d_ff * dim),
                 (p_gdown, t.down, dim * d_ff),
@@ -574,7 +649,7 @@ pub fn block_backward_res_seg(
 
         // One download: dx + all parameter gradients.
         let dl = lay.in_end;
-        let segs: [(HipDevicePtr, usize, usize); 8] = [
+        let segs: [(HipDevicePtr, usize, usize); 9] = [
             (p_gdx, dl, td_bytes),
             (p_gn1, dl + align_up(td_bytes), dim * 4),
             (p_ggate, dl + align_up(td_bytes) + align_up(dim * 4), dim * taps * 4),
@@ -583,6 +658,7 @@ pub fn block_backward_res_seg(
             (p_gn2, dl + align_up(td_bytes) + align_up(dim * 4) + align_up(dim * taps * 4) * 2 + align_up(dim * 4), dim * 4),
             (p_gup, dl + align_up(td_bytes) + align_up(dim * 4) + align_up(dim * taps * 4) * 2 + align_up(dim * 4) * 2, d_ff * dim * 4),
             (p_gdown, dl + align_up(td_bytes) + align_up(dim * 4) + align_up(dim * taps * 4) * 2 + align_up(dim * 4) * 2 + align_up(d_ff * dim * 4), dim * d_ff * 4),
+            (p_gsel, dl + align_up(td_bytes) + align_up(dim * 4) + align_up(dim * taps * 4) * 2 + align_up(dim * 4) * 2 + align_up(d_ff * dim * 4) * 2, if w.tap_gate { taps * dim * 4 } else { 0 }),
         ];
         let t_d2h = Instant::now();
         let mut submitted = true;
@@ -597,6 +673,7 @@ pub fn block_backward_res_seg(
                 n2_dw: Vec::new(),
                 up_dw: Vec::new(),
                 down_dw: Vec::new(),
+                sel_dw: Vec::new(),
             });
         }
         if async_mode {
@@ -625,9 +702,10 @@ pub fn block_backward_res_seg(
             n2_dw: vec![0.0; dim],
             up_dw: vec![0.0; d_ff * dim],
             down_dw: vec![0.0; dim * d_ff],
+            sel_dw: vec![0.0; if w.tap_gate { taps * dim } else { 0 }],
         };
         let copied = if async_mode {
-            let dsts: [*mut u8; 8] = [
+            let dsts: [*mut u8; 9] = [
                 out.dx.data.as_mut_ptr() as *mut u8,
                 out.n1_dw.as_mut_ptr() as *mut u8,
                 out.gate_dw.as_mut_ptr() as *mut u8,
@@ -636,6 +714,7 @@ pub fn block_backward_res_seg(
                 out.n2_dw.as_mut_ptr() as *mut u8,
                 out.up_dw.as_mut_ptr() as *mut u8,
                 out.down_dw.as_mut_ptr() as *mut u8,
+                out.sel_dw.as_mut_ptr() as *mut u8,
             ];
             for (i, (_, off, n)) in segs.iter().enumerate() {
                 std::ptr::copy_nonoverlapping(base_h.add(*off), dsts[i], *n);
@@ -643,7 +722,7 @@ pub fn block_backward_res_seg(
             true
         } else {
             let mut okk = true;
-            let dsts: [*mut u8; 8] = [
+            let dsts: [*mut u8; 9] = [
                 out.dx.data.as_mut_ptr() as *mut u8,
                 out.n1_dw.as_mut_ptr() as *mut u8,
                 out.gate_dw.as_mut_ptr() as *mut u8,
@@ -652,6 +731,7 @@ pub fn block_backward_res_seg(
                 out.n2_dw.as_mut_ptr() as *mut u8,
                 out.up_dw.as_mut_ptr() as *mut u8,
                 out.down_dw.as_mut_ptr() as *mut u8,
+                out.sel_dw.as_mut_ptr() as *mut u8,
             ];
             for (i, (src, _, n)) in segs.iter().enumerate() {
                 okk &= hipMemcpy(dsts[i] as *mut c_void, *src, *n, HIP_MEMCPY_DEVICE_TO_HOST) == HIP_SUCCESS;

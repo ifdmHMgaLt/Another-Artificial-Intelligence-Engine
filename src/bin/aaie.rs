@@ -31,6 +31,8 @@ use aaie::train::{train_toy, TrainConfig};
 // Split into submodules (each file stays under the 1500-line limit for GitHub).
 #[path = "aaie/bpe_pack.rs"]
 mod bpe_pack;
+#[path = "aaie/dpo_cmd.rs"]
+mod dpo_cmd;
 #[path = "aaie/info_demo.rs"]
 mod info_demo;
 #[path = "aaie/misc.rs"]
@@ -38,6 +40,7 @@ mod misc;
 #[path = "aaie/train_text.rs"]
 mod train_text;
 use bpe_pack::*;
+use dpo_cmd::*;
 use info_demo::*;
 use misc::*;
 use train_text::*;
@@ -110,6 +113,10 @@ enum Command {
         /// Sampling temperature; 0 = greedy.
         #[arg(long, default_value_t = 0.0)]
         temperature: f32,
+        /// Repetition penalty: >1 makes tokens already used in the last 128
+        /// less likely (1.0 = off; e.g. 1.2 is a small penalty).
+        #[arg(long, default_value_t = 1.0)]
+        rep_penalty: f32,
         /// Sampling seed.
         #[arg(long, default_value_t = 1234)]
         seed: u64,
@@ -135,8 +142,12 @@ enum Command {
         #[arg(long, default_value_t = 192)]
         context: usize,
         /// Sampling temperature; 0 = greedy (the model repeats itself).
-        #[arg(long, default_value_t = 0.85)]
+        #[arg(long, default_value_t = 0.4)]
         temperature: f32,
+        /// Repetition penalty: >1 makes tokens already used in the last 128
+        /// less likely (1.0 = off; chat.bat sets 1.2).
+        #[arg(long, default_value_t = 1.0)]
+        rep_penalty: f32,
         /// Sampling seed.
         #[arg(long, default_value_t = 1234)]
         seed: u64,
@@ -239,8 +250,18 @@ enum Command {
         #[arg(long, default_value = "1,2,4,8,16,32,64,128,256,512,1024,1536")]
         dilations: String,
         /// Scale every convolution tap by an input-dependent scalar `2·σ((u_j·x_t)/d)`.
+        /// Opt-in only: runs on the GPU resident path (HIP gated kernels) at the same
+        /// speed class as plain conv, but the plain CPU path is ~40x slower.
+        /// Disable explicitly with --no-tap-gate.
         #[arg(long, default_value_t = false)]
         tap_gate: bool,
+        /// Disable the input-dependent tap gate (plain fixed convolution).
+        #[arg(long = "no-tap-gate")]
+        no_tap_gate: bool,
+        /// Write BOS/EOS marker tokens around every document (ids `bpe_vocab`,
+        /// `bpe_vocab+1`; model vocabulary grows by 2). Off = historical `\n\n` glue.
+        #[arg(long, default_value_t = false)]
+        bos_eos: bool,
         /// Token mixer: `conv` (dilated convolution) or `attn` (content-addressed window memory).
         #[arg(long, default_value = "conv")]
         mixer: String,
@@ -262,8 +283,13 @@ enum Command {
         /// Load weights from this checkpoint before training (resume).
         #[arg(long)]
         resume: Option<PathBuf>,
+        /// Ignore the saved SCH1 schedule position on --resume: start a fresh
+        /// schedule (warmup, then cosine over --steps of this run). Without it a
+        /// resumed run continues the old plan and sits on its lr floor.
+        #[arg(long, default_value_t = false)]
+        restart_schedule: bool,
         /// Warmup steps before the peak lr (0 = none).
-        #[arg(long, default_value_t = 200)]
+        #[arg(long, default_value_t = 100)]
         warmup: usize,
         /// Decoupled weight decay in AdamW.
         #[arg(long, default_value_t = 0.01)]
@@ -280,7 +306,7 @@ enum Command {
         tap_schedule: String,
         /// WSD stable fraction: share of the post-warmup run at constant peak lr before
         /// decay (1.0 = historical cosine-to-end; e.g. 0.8 = decay only in the last 20%).
-        #[arg(long, default_value_t = 1.0)]
+        #[arg(long, default_value_t = 0.8)]
         stable_frac: f32,
         /// Turn weight decay off (to 0) after this fraction of the run (0 = never; e.g. 0.5).
         #[arg(long, default_value_t = 0.0)]
@@ -386,6 +412,9 @@ enum Command {
         /// Write the validation dataset here too.
         #[arg(long)]
         val_out: Option<PathBuf>,
+        /// Same BOS/EOS markers as `train-text --bos-eos` (header vocab = bpe+2).
+        #[arg(long, default_value_t = false)]
+        bos_eos: bool,
     },
     /// Check an `.aaie-ds` dataset: structure, doc index, then CRC over the payload.
     VerifyDataset { path: PathBuf },
@@ -402,6 +431,36 @@ enum Command {
     },
     /// Dump the tensors stored in a checkpoint.
     Inspect { path: PathBuf },
+    /// DPO preference tuning: nudge a checkpoint toward chosen completions
+    /// and away from rejected ones (pairs file: prompt/chosen/rejected triples).
+    DpoTrain {
+        /// Pairs file: 3 non-empty lines per pair (prompt, chosen, rejected).
+        pairs: PathBuf,
+        /// Starting checkpoint (also the frozen reference model).
+        #[arg(long)]
+        checkpoint: PathBuf,
+        /// BPE vocabulary written next to the checkpoint.
+        #[arg(long)]
+        vocab_file: PathBuf,
+        /// Where to write the tuned checkpoint (+ .vocab copy rules of train-text do not apply).
+        #[arg(long)]
+        out: PathBuf,
+        /// DPO beta: scale of the implicit-reward margin.
+        #[arg(long, default_value_t = 0.1)]
+        beta: f32,
+        /// Optimizer learning rate (DPO uses small lr; 5e-7..5e-6 typical).
+        #[arg(long, default_value_t = 5e-7)]
+        lr: f32,
+        /// Optimizer steps over the pairs (cycling, reshuffled each step).
+        #[arg(long, default_value_t = 200)]
+        steps: usize,
+        /// Pairs per optimizer step.
+        #[arg(long, default_value_t = 4)]
+        batch: usize,
+        /// Weight of the plain next-token loss on chosen completions (0 = pure DPO).
+        #[arg(long, default_value_t = 1.0)]
+        sft_weight: f32,
+    },
     /// Estimate VRAM and FLOPs for a model shape before training (no training run).
     Budget {
         #[arg(long, default_value_t = 512)]
@@ -463,6 +522,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mixer,
             attn_window,
             temperature,
+            rep_penalty,
             seed,
             device,
         } => generate_text(
@@ -477,6 +537,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &mixer,
             attn_window,
             temperature,
+            rep_penalty,
             seed,
             &device,
         )?,
@@ -487,6 +548,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             new,
             context,
             temperature,
+            rep_penalty,
             seed,
             d_model,
             n_layers,
@@ -502,6 +564,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             new,
             context,
             temperature,
+            rep_penalty,
             seed,
             d_model,
             n_layers,
@@ -540,6 +603,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             a8: _legacy_a8,
             dilations,
             tap_gate,
+            no_tap_gate,
+            bos_eos,
             subln,
             act,
             tap_schedule,
@@ -551,6 +616,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             d_ff,
             save_best,
             resume,
+            restart_schedule,
             warmup,
             weight_decay,
             wd_off_frac,
@@ -593,7 +659,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             val_batches,
             !f32_acts,
             &            dilations,
-            tap_gate,
+            tap_gate && !no_tap_gate,
             subln,
             &act,
             &tap_schedule,
@@ -606,6 +672,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             save_best,
             &device,
             resume.as_deref(),
+            restart_schedule,
             warmup,
             weight_decay,
             wd_off_frac,
@@ -637,9 +704,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ema_decay,
             val_files.as_deref(),
             tokens_in.as_deref(),
+            bos_eos,
         )?,
-        Command::PackDataset { corpus, format, column, min_doc_bytes, vocab_file, out, val_every_n, val_out } =>
-            pack_dataset(&corpus, &format, column, min_doc_bytes, &vocab_file, &out, val_every_n, &val_out)?,
+        Command::PackDataset { corpus, format, column, min_doc_bytes, vocab_file, out, val_every_n, val_out, bos_eos } =>
+            pack_dataset(&corpus, &format, column, min_doc_bytes, &vocab_file, &out, val_every_n, &val_out, bos_eos)?,
         Command::VerifyDataset { path } => verify_dataset(&path)?,
         Command::BenchGemm {
             tokens,
@@ -648,6 +716,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             iters,
         } => bench_gemm(tokens, rows, cols, iters),
         Command::Inspect { path } => inspect(path)?,
+        Command::DpoTrain { pairs, checkpoint, vocab_file, out, beta, lr, steps, batch, sft_weight } =>
+            dpo_train(&pairs, &checkpoint, &vocab_file, &out, beta, lr, steps, batch, sft_weight)?,
         Command::Budget { d_model, n_layers, d_ff, vocab, batch, seq_len, tied, opt, pool_levels, moe_experts, mtp_heads, peri_ln } => {
             budget(d_model, n_layers, d_ff, vocab, batch, seq_len, tied, &opt, pool_levels, moe_experts, mtp_heads, peri_ln)?
         }

@@ -406,6 +406,83 @@ fn gpu_fused_block_matches_cpu() {
 
 
 #[test]
+fn gpu_tapgate_block_matches_cpu() {
+    if !gpu_ready() {
+        return;
+    }
+    // Same parity contract as gpu_fused_block_matches_cpu, but with tap-gate on and
+    // nonzero sel_w: r_{t,j} must be computed on device and backpropagate into
+    // sel_grad (GPU host path) exactly as on CPU. A zero sel_w would only prove
+    // the r=1 shortcut; randomize sel_w so the gate actually bites.
+    std::env::set_var("AAIE_BLOCK_MIN_MAC", "0");
+    let mut cfg = aaie::model::Config::toy();
+    cfg.vocab = 64;
+    cfg.d_model = 128;
+    cfg.n_layers = 4;
+    cfg.d_ff = 256;
+    cfg.tap_gate = true;
+    cfg.dilations = [1, 2, 4, 8, 16, 32, 64, 128, 256, 600, 700, 800];
+    let ids: Vec<usize> = (0..512).map(|i| (i * 5 + 1) % 64).collect();
+    let dy_data: Vec<f32> = (0..512 * 128).map(|i| ((i * 37 % 101) as f32 - 50.0) / 40.0).collect();
+    let randomize_sel = |m: &mut aaie::model::MiniModel| {
+        let mut state = 0xABCDEF12u64;
+        for b in m.blocks.iter_mut() {
+            let mix = match &mut b.mixer {
+                aaie::model::TokenMixer::Conv(mx) => mx,
+                _ => panic!("conv mixer expected"),
+            };
+            for v in mix.sel_w.data.iter_mut() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *v = ((state % 2001) as f32 - 1000.0) / 3000.0;
+            }
+        }
+    };
+
+    let mut cpu = aaie::model::MiniModel::new(cfg.clone(), 42);
+    cpu.set_a8_forward(true);
+    randomize_sel(&mut cpu);
+    let cpu_out = cpu.forward_hidden(&ids);
+    let dy = Tensor::from_vec(vec![512, 128], dy_data.clone());
+    cpu.backward_hidden(&dy);
+
+    let mut gpu = aaie::model::MiniModel::new(cfg.clone(), 42);
+    gpu.set_a8_forward(true);
+    randomize_sel(&mut gpu);
+    let gout = gpu.forward_hidden(&ids);
+    gpu.backward_hidden(&dy);
+
+    let worst = gout
+        .data
+        .iter()
+        .zip(&cpu_out.data)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0f32, f32::max);
+    let scale = cpu_out.data.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
+    assert!(worst <= 1e-3 * scale, "tap-gate forward differs: {worst} vs scale {scale}");
+
+    for (gb, cb) in gpu.blocks.iter().zip(&cpu.blocks) {
+        let gm = match &gb.mixer { aaie::model::TokenMixer::Conv(m) => m, _ => panic!("conv mixer expected") };
+        let cm = match &cb.mixer { aaie::model::TokenMixer::Conv(m) => m, _ => panic!("conv mixer expected") };
+        let pairs: [(&[f32], &[f32]); 5] = [
+            (&gm.sel_grad, &cm.sel_grad),
+            (&gm.gate_grad, &cm.gate_grad),
+            (&gm.val_grad, &cm.val_grad),
+            (&gb.norm1.w_grad, &cb.norm1.w_grad),
+            (&gb.mlp.up.grad, &cb.mlp.up.grad),
+        ];
+        for (pi, (g, c)) in pairs.iter().enumerate() {
+            let w = g.iter().zip((*c).iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+            let sc = c.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
+            let tol = if hip::fast_bwd() { 2e-2 } else { 1e-3 };
+            assert!(w <= tol * sc, "tap-gate grad pair {pi} differs: {w} vs scale {sc}");
+        }
+    }
+    std::env::remove_var("AAIE_BLOCK_MIN_MAC");
+}
+
+#[test]
 fn gpu_opt_step_matches_cpu_adamw_and_pack() {
     if !gpu_ready() {
         return;

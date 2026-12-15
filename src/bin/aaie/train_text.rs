@@ -27,6 +27,7 @@ pub(super) fn train_text(
     save_best: Option<PathBuf>,
     device: &str,
     resume: Option<&Path>,
+    restart_schedule: bool,
     warmup: usize,
     weight_decay: f32,
     wd_off_frac: f32,
@@ -58,6 +59,7 @@ pub(super) fn train_text(
     ema_decay: f32,
     val_files: Option<&str>,
     tokens_in: Option<&str>,
+    bos_eos: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     apply_device(device);
     let fmt = CorpusFormat::parse(format)?;
@@ -105,7 +107,7 @@ pub(super) fn train_text(
             };
             let open_store = |p: &PathBuf| -> Result<(aaie::token_store::TokenStore, u64, usize), Box<dyn std::error::Error>> {
                 if aaie::dataset_format::has_magic(p) {
-                    let (store, docs, info) = aaie::dataset_format::open(p, Some(bpe.vocab_size() as u64))?;
+                    let (store, docs, info) = aaie::dataset_format::open(p, Some(aaie::tokenizer::model_vocab(bpe.vocab_size(), bos_eos) as u64))?;
                     let b = (info.token_count * 4) as usize;
                     Ok((store, b as u64, b))
                 } else {
@@ -149,17 +151,18 @@ pub(super) fn train_text(
                 budget,
                 &dir,
                 val_corpus.is_none(),
+                bos_eos,
             )?
         };
     // Separate validation corpus: every one of its documents goes to val.
     if let Some(vp) = &val_corpus {
-        let (vd, _vb) = encode_val_only(vp, fmt, &opts, mode, budget, &dir, &bpe)?;
+        let (vd, _vb) = encode_val_only(vp, fmt, &opts, mode, budget, &dir, &bpe, bos_eos)?;
         val_dataset = Some(vd);
     }
     // The embedding/head width must equal the actual BPE size, otherwise the
     // checkpoint cannot be loaded by `generate` with that vocabulary. The
     // requested --vocab is only a target for BPE training.
-    let full_vocab = bpe.vocab_size();
+    let full_vocab = aaie::tokenizer::model_vocab(bpe.vocab_size(), bos_eos);
     let train_tokens = dataset.len();
     let val_tokens = val_dataset.as_ref().map(|d: &aaie::data::Dataset| d.len()).unwrap_or(0);
 
@@ -184,6 +187,7 @@ pub(super) fn train_text(
     let mut cfg = Config::text(full_vocab);
     cfg.dilations = parse_dilations(dilations);
     cfg.tap_gate = tap_gate;
+    cfg.bos_eos = bos_eos;
     cfg.subln = subln;
     cfg.act = aaie::nn::act::ActKind::parse(act).map_err(|e| e)?;
     if tap_schedule.eq_ignore_ascii_case("pyramid") {
@@ -260,8 +264,8 @@ pub(super) fn train_text(
                     } else {
                         Vec::new()
                     },
-                    sched_step: ckpt.sched_pos.map_or(0, |(s, _)| s as usize),
-                    sched_total: ckpt.sched_pos.map_or(0, |(_, total)| total as usize),
+                    sched_step: if restart_schedule { 0 } else { ckpt.sched_pos.map_or(0, |(s, _)| s as usize) },
+                    sched_total: if restart_schedule { 0 } else { ckpt.sched_pos.map_or(0, |(_, total)| total as usize) },
                 });
                 println!(
                     "resume             : {} (tag {}, optimizer state t={t}{}{})",
@@ -275,7 +279,13 @@ pub(super) fn train_text(
                         ""
                     },
                     match &ckpt.sched_pos {
-                        Some((s, total)) => format!(", schedule step {s}/{total}"),
+                        Some((s, total)) => {
+                            if restart_schedule {
+                                format!(", schedule restarted at step 0 (saved {s}/{total} ignored)")
+                            } else {
+                                format!(", schedule step {s}/{total}")
+                            }
+                        }
                         None => String::new(),
                     },
                 );
@@ -477,7 +487,7 @@ Expect incoherent output: raise --steps/--seq-len/--vocab (and --warmup) for a u
     if let Some(list) = val_files {
         for path in list.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
             let p = PathBuf::from(path);
-            match encode_val_only(&p, fmt, &opts, mode, budget, &dir, &bpe) {
+            match encode_val_only(&p, fmt, &opts, mode, budget, &dir, &bpe, bos_eos) {
                 Ok((vd, _)) => {
                     let vl = DataLoader::new(vd, LoaderConfig {
                         batch_size: batch, seq_len, seed: 0x5EED, prefetch: 2, batches_per_epoch: 8,
