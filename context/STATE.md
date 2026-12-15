@@ -1839,3 +1839,7 @@ chat.bat/chat.sh перенаправлены на `data/chatdata/run/best.ckpt`
 ## Сессия 107 (продолжение, 2026-12-15) — AI-CREDITS.md по примеру NODUS-GraphWar
 
 По слову пользователя добавлен файл `docs/AI-CREDITS.md` — тот же формат, что в репозитории NODUS-GraphWar: заголовок «AI credits», строка Muse Ember 1.1 (Codebuff / Freebuff agent, GitHub user `codebuff-team`) с перечислением работ по AAIE. В NODUS файл не связан из README, здесь тоже без ссылки.
+
+## Сессия 107 (продолжение, 2026-12-15) — вторая половина: аккаунт в контрибьюторах GitHub
+
+По сети и по примеру NODUS-GraphWar: список контрибьюторов GitHub считает только авторов коммитов (`GET /repos/{owner}/{repo}/contributors` смотрит author email), трейлер `Co-authored-by` туда не попадает. В NODUS аккаунт добавлен непустым коммитом с автором `Codebuff <230265278+codebuff-team@users.noreply.github.com>` (коммиты d9450d4 пустой + 0ad148b с docs/AI-CREDITS.md; организацией CodebuffAI список не строится — только User-аккаунт). Здесь сделано так же: коммит b6bc331 с тем же автором, изменение в docs/AI-CREDITS.md (строка про организацию CodebuffAI). Репозиторий приватный — REST contributors отдаёт 404 без токена, со стороны проверить нельзя; на самом GitHub аккаунт codebuff-team должен появиться в списке после пересчёта. Локальный git config после этого возвращён к ifdmHMgaLt.
