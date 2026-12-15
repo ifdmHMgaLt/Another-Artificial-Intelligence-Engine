@@ -4,7 +4,7 @@
 
 AAIE trains and runs a small language model where the core math, kernels, quantization, training, and inference are all hand-written. The main GPU path targets AMD cards through HIP/ROCm: gaming RDNA3/RDNA4 and server CDNA. A CPU reference backend is always available.
 
-> **License note:** this project uses the custom **AAIE License** (see `LICENSE`). You may download, modify, and use the code — including in closed projects and forks, open or closed — but you may not sell the code itself, or a modified version of it, for money.
+> **License note:** this project uses the custom **AAIE License** (see `LICENSE`).
 
 [Русская версия — `README.md`](README.md)
 
