@@ -9,3 +9,5 @@ Models and tools used during development of AAIE:
   and this final frozen release.
 - CodebuffAI (GitHub organization) — the Freebuff account behind the
   `codebuff-team` user above.
+
+Generated with Codebuff (Freebuff).
