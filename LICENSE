@@ -5,8 +5,8 @@ Copyright (c) 2026 AAIE contributors
 Permission is hereby granted to any person obtaining a copy of this
 software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the
-rights to use, copy, modify, and merge copies of the Software, subject
-to the conditions below.
+rights to use, copy, modify, merge, publish, and distribute the Software
+and modified versions of it, subject to the conditions below.
 
 1. FREE USE
    You may download, copy, modify, merge, publish, and distribute the
@@ -20,20 +20,12 @@ to the conditions below.
    of that project. The same applies to a closed fork: publishing its
    source code is your decision, not an obligation of this license.
 
-3. NO SALE OF THE SOFTWARE
-   You may not sell the Software itself, and you may not sell a modified
-   version of the Software, for money. This includes, without limitation:
-   selling copies of the Software, selling a fork or a modified version
-   of the Software as a product, charging for access to the Software
-   itself or to such a modified version as the thing being sold, and
-   including the Software or such a modified version in a paid product
-   where the Software (or the modified version) is the thing being sold.
-
-   This section restricts the sale of the Software itself. It does not
-   forbid earning money in other ways that do not sell the Software,
-   such as providing separate services, support, training, or custom
-   development that is not the sale of the Software or of a modified
-   version of it.
+3. COMMERCIAL USE
+   You may sell the Software and modified versions of it, including
+   copies, forks, and modified versions as a product, and you may charge
+   for access to the Software or to such a modified version as the thing
+   being sold. You may also include the Software or a modified version
+   in a paid product.
 
 4. ATTRIBUTION
    When you redistribute the Software or a modified version of it, keep
