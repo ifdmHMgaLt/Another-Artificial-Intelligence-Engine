@@ -188,7 +188,7 @@ chat.bat        # Windows
 
 ## License
 
-Custom **AAIE License** — see [`LICENSE`](LICENSE). In short: free to download, modify, and use — including in closed-source projects and closed forks. **You may not sell the code itself or a modified version of it for money.**
+Custom **AAIE License** — see [`LICENSE`](LICENSE). 
 
 ## Status
 
